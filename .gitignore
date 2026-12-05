@@ -1,0 +1,33 @@
+# Game bundles & backups (never commit game binaries)
+ROUNDS.app/
+backups/
+working-game/
+
+# SSD-local toolchains, caches, and downloads
+.tools/
+.dotnet/
+.nuget/
+*.zip
+*.tar.gz
+*.dmg
+
+# Build artifacts
+**/bin/
+**/obj/
+**/.build/
+DerivedData/
+dist/
+*.xcarchive
+
+# Bounce orchestration volatile logs & locks
+.opencode-orch/*/wave-*.log
+.opencode-orch/*/*.lock
+.opencode-orch/*/progress-url.txt
+.opencode-orch/*/status.json
+.opencode-orch/*/watchdog.json
+
+# macOS junk
+.DS_Store
+._*
+.Spotlight-V100
+.Trashes
