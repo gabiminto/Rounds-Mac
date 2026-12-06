@@ -1,0 +1,901 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct ContentView: View {
+    @Environment(PatcherEngine.self) private var engine
+
+    var body: some View {
+        @Bindable var engine = engine
+
+        NavigationSplitView {
+            List(NavSection.allCases, selection: $engine.selectedSection) { section in
+                Label {
+                    Text(section.rawValue)
+                        .font(StudioFonts.bodyMedium(13))
+                } icon: {
+                    Image(systemName: section.symbol)
+                        .foregroundStyle(engine.selectedSection == section ? Color.accentColor : Color.secondary)
+                }
+                .tag(section)
+            }
+            .listStyle(.sidebar)
+            .navigationSplitViewColumnWidth(min: 175, ideal: 196, max: 230)
+        } detail: {
+            ZStack(alignment: .bottomTrailing) {
+                StudioPalette.sheet
+                    .ignoresSafeArea()
+
+                CornerBayerBlobView()
+                    .ignoresSafeArea()
+
+                VStack(spacing: 0) {
+                    if let banner = engine.statusBanner {
+                        statusStrip(message: banner, isError: engine.statusIsError)
+                        HairlineDivider()
+                    }
+
+                    Group {
+                        switch engine.selectedSection {
+                        case .overview:
+                            OverviewSheet()
+                        case .mods:
+                            ModsSheet()
+                        case .settings:
+                            OptimizationSheet()
+                        case .windowsFriend:
+                            WindowsFriendSheet()
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                }
+            }
+            .overlay {
+                if engine.isDragTargeted {
+                    RoundedRectangle(cornerRadius: 0)
+                        .fill(Color.accentColor.opacity(0.08))
+                        .overlay(
+                            VStack(spacing: 8) {
+                                Image(systemName: "arrow.down.doc")
+                                    .font(.system(size: 28, weight: .medium))
+                                    .foregroundStyle(StudioPalette.ink)
+                                    .symbolEffect(.bounce, value: engine.isDragTargeted)
+                                Text("Drop Thunderstore .zip to install into BepInEx/plugins")
+                                    .font(StudioFonts.bodyMedium(13))
+                                    .foregroundStyle(StudioPalette.ink)
+                            }
+                            .padding(.horizontal, 22)
+                            .padding(.vertical, 14)
+                            .background(StudioPalette.sheet.opacity(0.94), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .strokeBorder(StudioPalette.hairline, lineWidth: 1)
+                            )
+                        )
+                        .allowsHitTesting(false)
+                }
+            }
+            .dropDestination(for: URL.self) { urls, _ in
+                let zips = urls.filter { $0.pathExtension.lowercased() == "zip" }
+                guard !zips.isEmpty else { return false }
+                for url in zips {
+                    engine.importThunderstoreZip(url: url)
+                }
+                engine.selectedSection = .mods
+                return true
+            } isTargeted: { targeted in
+                withAnimation(.snappy(duration: 0.2)) {
+                    engine.isDragTargeted = targeted
+                }
+            }
+            .inspector(isPresented: $engine.inspectorPresented) {
+                InspectorSheet()
+                    .inspectorColumnWidth(min: 260, ideal: 292, max: 340)
+            }
+        }
+        .toolbar {
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button {
+                    engine.refreshInspection()
+                } label: {
+                    Label("Refresh", systemImage: "arrow.clockwise")
+                }
+                .help("Re-scan ROUNDS.app and BepInEx status (⌘R)")
+
+                Button {
+                    engine.launchViaSteam()
+                } label: {
+                    Label("Launch via Steam", systemImage: "play.fill")
+                }
+                .disabled(engine.inspection.health == .missing)
+                .help("Launch ROUNDS through Steam so Steam Overlay and invites work (⌘L)")
+
+                Button {
+                    engine.inspectorPresented.toggle()
+                } label: {
+                    Label("Inspector", systemImage: "sidebar.right")
+                }
+                .help("Toggle Inspector (⌥⌘I)")
+            }
+        }
+    }
+
+    private func statusStrip(message: String, isError: Bool) -> some View {
+        HStack(spacing: 8) {
+            Circle()
+                .fill(isError ? StudioPalette.danger : StudioPalette.good)
+                .frame(width: 6, height: 6)
+            Text(message)
+                .font(StudioFonts.body(12))
+                .foregroundStyle(StudioPalette.ink)
+                .lineLimit(2)
+            Spacer()
+            Button {
+                engine.statusBanner = nil
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(StudioPalette.mutedInk)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss status message")
+        }
+        .padding(.horizontal, 24)
+        .padding(.vertical, 9)
+        .background(isError ? StudioPalette.danger.opacity(0.08) : StudioPalette.insetWell.opacity(0.55))
+    }
+}
+
+// MARK: - Overview Sheet
+
+private struct OverviewSheet: View {
+    @Environment(PatcherEngine.self) private var engine
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                // Header row with primary actions pinned cleanly top-right
+                HStack(alignment: .firstTextBaseline, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("ROUNDS Mac Studio")
+                            .font(StudioFonts.display(26))
+                            .tracking(-1.4)
+                            .foregroundStyle(StudioPalette.ink)
+
+                        Text("Native macOS 1.1.2 BepInEx patcher, Unlimited Continue, and Metal optimization suite.")
+                            .font(StudioFonts.body(13))
+                            .foregroundStyle(StudioPalette.mutedInk)
+                    }
+
+                    Spacer()
+
+                    HStack(spacing: 8) {
+                        if engine.inspection.health == .patched || engine.inspection.health == .partial {
+                            Button("Restore Vanilla") {
+                                engine.unpatchGame()
+                            }
+                            .buttonStyle(SecondaryStudioButtonStyle())
+                            .disabled(engine.isBusy)
+                        }
+
+                        Button {
+                            engine.patchGame()
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: engine.inspection.health == .patched ? "arrow.triangle.2.circlepath" : "bolt.fill")
+                                Text(engine.inspection.health == .patched ? "Update Patch" : "Patch ROUNDS")
+                            }
+                        }
+                        .buttonStyle(DitheredPrimaryButtonStyle())
+                        .disabled(engine.inspection.health == .missing || engine.isBusy)
+                    }
+                }
+                .padding(.horizontal, 28)
+                .padding(.top, 24)
+                .padding(.bottom, 20)
+
+                HairlineDivider()
+
+                // Key status telemetry strip (numericText transitions, zero card boxes)
+                HStack(spacing: 0) {
+                    metricColumn(
+                        label: "Status",
+                        value: engine.inspection.health.label,
+                        tint: healthColor(engine.inspection.health)
+                    )
+                    verticalHairline
+                    metricColumn(
+                        label: "Active Plugins",
+                        value: "\(engine.installedMods.filter(\.isEnabled).count)",
+                        tint: StudioPalette.ink
+                    )
+                    verticalHairline
+                    metricColumn(
+                        label: "Continue Step",
+                        value: "+\(engine.settings.extraRoundsPerContinue) rounds",
+                        tint: StudioPalette.ink
+                    )
+                    verticalHairline
+                    metricColumn(
+                        label: "Metal Cap",
+                        value: engine.settings.targetFPS == 0 ? "Uncapped" : "\(engine.settings.targetFPS) FPS",
+                        tint: StudioPalette.ink
+                    )
+                }
+                .padding(.horizontal, 28)
+                .padding(.vertical, 16)
+
+                HairlineDivider()
+
+                // Game Target section
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        Text("Game Bundle")
+                            .font(StudioFonts.section(15))
+                            .tracking(-0.5)
+                            .foregroundStyle(StudioPalette.ink)
+                        Spacer()
+                        Button("Choose ROUNDS.app…") {
+                            engine.chooseGameBundle()
+                        }
+                        .buttonStyle(SecondaryStudioButtonStyle())
+                    }
+
+                    HStack(spacing: 10) {
+                        Image(systemName: engine.inspection.health == .missing ? "exclamationmark.triangle" : "app.badge.checkmark")
+                            .foregroundStyle(engine.inspection.health == .missing ? StudioPalette.warn : StudioPalette.good)
+                        Text(engine.inspection.appURL?.path ?? "No ROUNDS.app selected")
+                            .font(StudioFonts.mono(11.5))
+                            .foregroundStyle(StudioPalette.ink)
+                            .textSelection(.enabled)
+                            .lineLimit(2)
+                        Spacer()
+                    }
+                    .padding(.vertical, 8)
+                    .padding(.horizontal, 12)
+                    .background(StudioPalette.insetWell.opacity(0.55), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
+                .padding(.horizontal, 28)
+                .padding(.vertical, 20)
+
+                HairlineDivider()
+
+                // Steam Overlay & Invites Setup (Critical for Mac <-> Windows invites!)
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text("Steam Launch Option (Enables Steam Invites)")
+                            .font(StudioFonts.section(15))
+                            .tracking(-0.5)
+                            .foregroundStyle(StudioPalette.ink)
+                        Spacer()
+                        Button {
+                            engine.copySteamLaunchOption()
+                        } label: {
+                            Label("Copy Option", systemImage: "doc.on.doc")
+                        }
+                        .buttonStyle(SecondaryStudioButtonStyle())
+                        .disabled(engine.inspection.steamLaunchOption.isEmpty)
+                    }
+
+                    Text("Paste this into Steam → ROUNDS → Properties → General → Launch Options so Steam injects its Overlay alongside BepInEx. Both Invite Friend and Room Codes work with Windows 1.1.2.")
+                        .font(StudioFonts.body(12.5))
+                        .foregroundStyle(StudioPalette.mutedInk)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    Text(engine.inspection.steamLaunchOption.isEmpty ? "Select ROUNDS.app first" : engine.inspection.steamLaunchOption)
+                        .font(StudioFonts.mono(11.5))
+                        .foregroundStyle(StudioPalette.ink)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 9)
+                        .padding(.horizontal, 12)
+                        .background(StudioPalette.insetWell.opacity(0.55), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
+                .padding(.horizontal, 28)
+                .padding(.vertical, 20)
+
+                HairlineDivider()
+
+                // What gets patched summary
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Included in Patch")
+                        .font(StudioFonts.section(15))
+                        .tracking(-0.5)
+                        .foregroundStyle(StudioPalette.ink)
+
+                    featureRow(
+                        symbol: "infinity",
+                        title: "Unlimited Continue (Mac + Windows 1.1.2)",
+                        detail: "Extends rounds infinitely while keeping every stacked card. Guards RoundCounter & CardBar against overflow past 5, 15, or 50+ rounds using native Unity 2022 UI."
+                    )
+                    featureRow(
+                        symbol: "speedometer",
+                        title: "macOS Metal & Stacked-Card Performance Fixes",
+                        detail: "Replaces non-Metal ARGB1555 lightmaps, fixes bullet-hit Material leaks, fixes slow-mo UI particle storms, caps dynamic lights, disables Metal Display Link freezes, and caps FPS."
+                    )
+                    featureRow(
+                        symbol: "shippingbox",
+                        title: "Thunderstore Drag-and-Drop + Shader Fallback",
+                        detail: "Drop any Thunderstore .zip anywhere on this window to install into BepInEx/plugins with automatic Metal shader fallback for incompatible DX11 assets."
+                    )
+                }
+                .padding(.horizontal, 28)
+                .padding(.vertical, 20)
+            }
+            .padding(.bottom, 40)
+        }
+    }
+
+    private var verticalHairline: some View {
+        Rectangle()
+            .fill(StudioPalette.hairline)
+            .frame(width: 1, height: 34)
+            .padding(.horizontal, 18)
+    }
+
+    private func metricColumn(label: String, value: String, tint: Color) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label)
+                .font(StudioFonts.tag(10.5))
+                .foregroundStyle(StudioPalette.mutedInk)
+            Text(value)
+                .font(StudioFonts.bodySemibold(14))
+                .monospacedDigit()
+                .contentTransition(.numericText())
+                .foregroundStyle(tint)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func featureRow(symbol: String, title: String, detail: String) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: symbol)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(StudioPalette.mutedInk)
+                .frame(width: 20, alignment: .center)
+                .padding(.top, 2)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(StudioFonts.bodySemibold(13))
+                    .foregroundStyle(StudioPalette.ink)
+                Text(detail)
+                    .font(StudioFonts.body(12))
+                    .foregroundStyle(StudioPalette.mutedInk)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func healthColor(_ health: PatchHealth) -> Color {
+        switch health {
+        case .patched: return StudioPalette.good
+        case .vanilla: return StudioPalette.ink
+        case .partial: return StudioPalette.warn
+        case .missing: return StudioPalette.danger
+        }
+    }
+}
+
+// MARK: - Mods Sheet (Drag-and-Drop Thunderstore Support)
+
+private struct ModsSheet: View {
+    @Environment(PatcherEngine.self) private var engine
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .firstTextBaseline) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Installed Plugins")
+                        .font(StudioFonts.display(24))
+                        .tracking(-1.2)
+                        .foregroundStyle(StudioPalette.ink)
+                    Text("Drag and drop any Thunderstore .zip onto this window to install into BepInEx/plugins.")
+                        .font(StudioFonts.body(12.5))
+                        .foregroundStyle(StudioPalette.mutedInk)
+                }
+
+                Spacer()
+
+                Button {
+                    engine.openImportModPanel()
+                } label: {
+                    Label("Import .zip…", systemImage: "plus")
+                }
+                .buttonStyle(DitheredPrimaryButtonStyle())
+                .disabled(engine.inspection.health == .missing)
+            }
+            .padding(.horizontal, 28)
+            .padding(.top, 24)
+            .padding(.bottom, 18)
+
+            HairlineDivider()
+
+            if engine.installedMods.isEmpty {
+                VStack(spacing: 10) {
+                    Image(systemName: "puzzlepiece.extension")
+                        .font(.system(size: 28, weight: .light))
+                        .foregroundStyle(StudioPalette.mutedInk)
+                    Text("No BepInEx plugins installed yet")
+                        .font(StudioFonts.bodySemibold(14))
+                        .foregroundStyle(StudioPalette.ink)
+                    Text("Click Patch ROUNDS in Overview to install Unlimited Continue and macOS Fixes, or drop a Thunderstore .zip here.")
+                        .font(StudioFonts.body(12.5))
+                        .foregroundStyle(StudioPalette.mutedInk)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 400)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(engine.installedMods) { mod in
+                            modRow(mod)
+                            HairlineDivider()
+                        }
+                    }
+                    .padding(.bottom, 40)
+                }
+            }
+        }
+    }
+
+    private func modRow(_ mod: InstalledMod) -> some View {
+        HStack(alignment: .top, spacing: 14) {
+            Toggle("", isOn: Binding(
+                get: { mod.isEnabled },
+                set: { _ in engine.toggleMod(mod) }
+            ))
+            .toggleStyle(.switch)
+            .labelsHidden()
+            .controlSize(.small)
+            .padding(.top, 2)
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    Text(mod.name)
+                        .font(StudioFonts.bodySemibold(13.5))
+                        .foregroundStyle(mod.isEnabled ? StudioPalette.ink : StudioPalette.mutedInk)
+
+                    Text("v\(mod.version)")
+                        .font(StudioFonts.tag(10.5))
+                        .foregroundStyle(StudioPalette.mutedInk)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(StudioPalette.insetWell.opacity(0.7), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+
+                    if mod.isBundledCore {
+                        Text("CORE 1.1.2")
+                            .font(StudioFonts.tag(10))
+                            .foregroundStyle(StudioPalette.good)
+                    }
+                }
+
+                Text(mod.description)
+                    .font(StudioFonts.body(12))
+                    .foregroundStyle(StudioPalette.mutedInk)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if let warning = mod.warningText {
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 11))
+                        Text(warning)
+                            .font(StudioFonts.body(11.5))
+                    }
+                    .foregroundStyle(StudioPalette.warn)
+                    .padding(.top, 2)
+                }
+            }
+
+            Spacer()
+
+            if !mod.isBundledCore {
+                Button(role: .destructive) {
+                    engine.removeMod(mod)
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.system(size: 12))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(StudioPalette.mutedInk)
+                .help("Remove mod")
+            }
+        }
+        .padding(.horizontal, 28)
+        .padding(.vertical, 14)
+        .contextMenu {
+            Button(mod.isEnabled ? "Disable" : "Enable") {
+                engine.toggleMod(mod)
+            }
+            Button("Reveal in Finder") {
+                NSWorkspace.shared.activateFileViewerSelecting([mod.fileURL])
+            }
+            if !mod.isBundledCore {
+                Divider()
+                Button("Remove Mod", role: .destructive) {
+                    engine.removeMod(mod)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Optimization & Continue Settings Sheet
+
+private struct OptimizationSheet: View {
+    @Environment(PatcherEngine.self) private var engine
+
+    var body: some View {
+        @Bindable var engine = engine
+
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(alignment: .firstTextBaseline) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Continue & macOS Performance")
+                            .font(StudioFonts.display(24))
+                            .tracking(-1.2)
+                            .foregroundStyle(StudioPalette.ink)
+                        Text("Writes straight to BepInEx/config/*.cfg and run_bepinex.sh. Takes effect on next game launch.")
+                            .font(StudioFonts.body(12.5))
+                            .foregroundStyle(StudioPalette.mutedInk)
+                    }
+
+                    Spacer()
+
+                    Button("Save Config") {
+                        engine.applySettingsNow()
+                    }
+                    .buttonStyle(DitheredPrimaryButtonStyle())
+                    .disabled(engine.inspection.health == .missing)
+                }
+                .padding(.horizontal, 28)
+                .padding(.top, 24)
+                .padding(.bottom, 18)
+
+                HairlineDivider()
+
+                // Unlimited Continue section
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Unlimited Continue (Synced Mac + Windows)")
+                        .font(StudioFonts.section(14.5))
+                        .foregroundStyle(StudioPalette.ink)
+
+                    settingToggle("Enable Infinite Continue", subtitle: "Offers Continue instead of resetting cards after reaching roundsToWinGame.", isOn: $engine.settings.continueEnabled)
+
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Initial Rounds to Win")
+                                .font(StudioFonts.bodyMedium(13))
+                            Text("Rounds needed before the first Continue prompt (vanilla = 5).")
+                                .font(StudioFonts.body(11.5))
+                                .foregroundStyle(StudioPalette.mutedInk)
+                        }
+                        Spacer()
+                        Stepper("\(engine.settings.initialRoundsToWin)", value: $engine.settings.initialRoundsToWin, in: 1...50)
+                            .font(StudioFonts.mono(12.5))
+                            .monospacedDigit()
+                            .frame(width: 110, alignment: .trailing)
+                    }
+
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Extra Rounds per Continue")
+                                .font(StudioFonts.bodyMedium(13))
+                            Text("Rounds added each time both players choose Continue.")
+                                .font(StudioFonts.body(11.5))
+                                .foregroundStyle(StudioPalette.mutedInk)
+                        }
+                        Spacer()
+                        Stepper("+\(engine.settings.extraRoundsPerContinue)", value: $engine.settings.extraRoundsPerContinue, in: 1...50)
+                            .font(StudioFonts.mono(12.5))
+                            .monospacedDigit()
+                            .frame(width: 110, alignment: .trailing)
+                    }
+
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Max Visible Round Pips")
+                                .font(StudioFonts.bodyMedium(13))
+                            Text("Caps HUD pip count and wraps cleanly past this limit so rounds 20–100+ never overflow.")
+                                .font(StudioFonts.body(11.5))
+                                .foregroundStyle(StudioPalette.mutedInk)
+                        }
+                        Spacer()
+                        Stepper("\(engine.settings.maxVisibleRoundPips)", value: $engine.settings.maxVisibleRoundPips, in: 5...25)
+                            .font(StudioFonts.mono(12.5))
+                            .monospacedDigit()
+                            .frame(width: 110, alignment: .trailing)
+                    }
+                }
+                .padding(.horizontal, 28)
+                .padding(.vertical, 20)
+
+                HairlineDivider()
+
+                // Display & Metal section
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("macOS Metal & Frame Pacing")
+                        .font(StudioFonts.section(14.5))
+                        .foregroundStyle(StudioPalette.ink)
+
+                    settingToggle("Disable Unity Metal Display Link", subtitle: "Sets UNITY_USE_METAL_DISPLAY_LINK=0 to prevent Cmd-Tab freezes and frame pacing stutters.", isOn: $engine.settings.disableMetalDisplayLink)
+
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Frame Rate Cap")
+                                .font(StudioFonts.bodyMedium(13))
+                            Text("Prevents uncapped-FPS Metal input lag (1–3s latency) and MacBook heat throttling.")
+                                .font(StudioFonts.body(11.5))
+                                .foregroundStyle(StudioPalette.mutedInk)
+                        }
+                        Spacer()
+                        Picker("", selection: $engine.settings.targetFPS) {
+                            Text("60 FPS").tag(60)
+                            Text("90 FPS").tag(90)
+                            Text("120 FPS").tag(120)
+                            Text("144 FPS").tag(144)
+                            Text("Uncapped").tag(0)
+                        }
+                        .labelsHidden()
+                        .frame(width: 120)
+                    }
+
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Retina Render Scale (\(Int(engine.settings.renderScale * 100))%)")
+                                .font(StudioFonts.bodyMedium(13))
+                                .monospacedDigit()
+                            Text("Scales GPU backbuffer on >2000px Retina displays (85% looks razor-sharp while cutting GPU load).")
+                                .font(StudioFonts.body(11.5))
+                                .foregroundStyle(StudioPalette.mutedInk)
+                        }
+                        Spacer()
+                        Slider(value: $engine.settings.renderScale, in: 0.5...1.0, step: 0.05)
+                            .frame(width: 150)
+                    }
+
+                    settingToggle("Fix Non-Metal ARGB1555 Lightmap Format", subtitle: "Replaces SFRenderer's legacy ARGB1555 textures with native Apple Metal ARGBHalf/ARGB32.", isOn: $engine.settings.fixMetalLightmapFormat)
+                    settingToggle("Enable 2D Soft Shadows", subtitle: "Disable for maximum FPS during extreme 30+ stacked-card fights.", isOn: $engine.settings.enableSoftShadows)
+                    settingToggle("Lighten Post-Processing", subtitle: "Turns off Chromatic Aberration / Motion Blur / AO and enables Fast Bloom.", isOn: $engine.settings.reducePostProcessing)
+                    settingToggle("Disable Animated Background Art", subtitle: "Ultra-FPS mode for older Macs.", isOn: $engine.settings.disableBackgroundArt)
+                }
+                .padding(.horizontal, 28)
+                .padding(.vertical, 20)
+
+                HairlineDivider()
+
+                // Combat Particles & Stability section
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Stacked-Card Combat & Stability")
+                        .font(StudioFonts.section(14.5))
+                        .foregroundStyle(StudioPalette.ink)
+
+                    settingToggle("Fix Bullet-Hit Material Memory Leak", subtitle: "Uses MaterialPropertyBlock instead of cloning renderer.material on every bullet impact.", isOn: $engine.settings.fixBulletMaterialLeak)
+                    settingToggle("Fix Slow-Mo UI Particle Storm", subtitle: "Fixes GeneralParticleSystem clock mismatch that spawns a coroutine every frame in slow-mo.", isOn: $engine.settings.fixSlowMoParticleStorm)
+
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Max Dynamic Bullet Lights / Frame")
+                                .font(StudioFonts.bodyMedium(13))
+                            Text("Caps SFRenderer immediate-mode light passes so 100+ stacked bullets stay smooth.")
+                                .font(StudioFonts.body(11.5))
+                                .foregroundStyle(StudioPalette.mutedInk)
+                        }
+                        Spacer()
+                        Stepper("\(engine.settings.maxDynamicLights)", value: $engine.settings.maxDynamicLights, in: 8...128, step: 4)
+                            .font(StudioFonts.mono(12.5))
+                            .monospacedDigit()
+                            .frame(width: 110, alignment: .trailing)
+                    }
+
+                    settingToggle("Fix Map-Load Soft-Lock Race", subtitle: "Subscribes SceneManager.sceneLoaded before LoadScene and adds a 6s recovery timeout.", isOn: $engine.settings.fixMapLoadRace)
+                    settingToggle("Runtime Metal Shader Fallback (3rd-Party Mods)", subtitle: "Rebinds unsupported DirectX shaders from dropped Thunderstore bundles to Metal shaders.", isOn: $engine.settings.enableModShaderFallback)
+                    settingToggle("Force Rosetta 2 (x86_64) Execution", subtitle: "Leave OFF for fastest native Apple Silicon arm64 speed; enable only if a 3rd-party native plugin requires x86_64.", isOn: $engine.settings.forceRosettaX64)
+                }
+                .padding(.horizontal, 28)
+                .padding(.vertical, 20)
+            }
+            .padding(.bottom, 40)
+        }
+    }
+
+    private func settingToggle(_ title: String, subtitle: String, isOn: Binding<Bool>) -> some View {
+        Toggle(isOn: isOn) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(StudioFonts.bodyMedium(13))
+                    .foregroundStyle(StudioPalette.ink)
+                Text(subtitle)
+                    .font(StudioFonts.body(11.5))
+                    .foregroundStyle(StudioPalette.mutedInk)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .toggleStyle(.switch)
+        .controlSize(.small)
+    }
+}
+
+// MARK: - Windows Friend Installer Sheet
+
+private struct WindowsFriendSheet: View {
+    @Environment(PatcherEngine.self) private var engine
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(alignment: .firstTextBaseline) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Windows Friend Installer")
+                            .font(StudioFonts.display(24))
+                            .tracking(-1.2)
+                            .foregroundStyle(StudioPalette.ink)
+                        Text("Export a 1-click Windows installer pre-configured to match your exact Continue settings.")
+                            .font(StudioFonts.body(12.5))
+                            .foregroundStyle(StudioPalette.mutedInk)
+                    }
+
+                    Spacer()
+
+                    Button {
+                        engine.exportWindowsInstaller()
+                    } label: {
+                        Label("Export Windows .zip…", systemImage: "square.and.arrow.up")
+                    }
+                    .buttonStyle(DitheredPrimaryButtonStyle())
+                }
+                .padding(.horizontal, 28)
+                .padding(.top, 24)
+                .padding(.bottom, 20)
+
+                HairlineDivider()
+
+                VStack(alignment: .leading, spacing: 14) {
+                    Text("How Your Friend Installs (30 Seconds)")
+                        .font(StudioFonts.section(15))
+                        .foregroundStyle(StudioPalette.ink)
+
+                    stepRow(num: "01", title: "Stay on Normal Steam ROUNDS (1.1.2)", detail: "Do NOT switch to old-rounds-for-mods. Both Mac and Windows run the default public 1.1.2 branch so Photon networking and Steam invites match natively.")
+                    stepRow(num: "02", title: "Unzip & Double-Click Install-RoundsMod.bat", detail: "The Windows GUI installer auto-detects Steam's ROUNDS folder across all drives, installs BepInEx 5.4.23.6 + RoundsUnlimitedContinue.dll, and applies your matching rounds settings (\(engine.settings.initialRoundsToWin) initial, +\(engine.settings.extraRoundsPerContinue) per Continue).")
+                    stepRow(num: "03", title: "Launch via Steam & Invite", detail: "Your friend clicks Launch via Steam and accepts your Steam Invite (or enters your Room Code). They can click Uninstall / Restore Vanilla in the same window at any time.")
+
+                    HStack(spacing: 10) {
+                        Button {
+                            engine.copyDiscordFriendInstructions()
+                        } label: {
+                            Label("Copy Discord Instructions", systemImage: "doc.on.doc")
+                        }
+                        .buttonStyle(SecondaryStudioButtonStyle())
+                    }
+                    .padding(.top, 6)
+                }
+                .padding(.horizontal, 28)
+                .padding(.vertical, 22)
+            }
+        }
+    }
+
+    private func stepRow(num: String, title: String, detail: String) -> some View {
+        HStack(alignment: .top, spacing: 14) {
+            Text(num)
+                .font(StudioFonts.tag(11))
+                .foregroundStyle(StudioPalette.mutedInk)
+                .frame(width: 24, alignment: .leading)
+                .padding(.top, 2)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                    .font(StudioFonts.bodySemibold(13.5))
+                    .foregroundStyle(StudioPalette.ink)
+                Text(detail)
+                    .font(StudioFonts.body(12.5))
+                    .foregroundStyle(StudioPalette.mutedInk)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
+// MARK: - Single Unified Native Inspector
+
+private struct InspectorSheet: View {
+    @Environment(PatcherEngine.self) private var engine
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Bundle Diagnostics")
+                        .font(StudioFonts.section(13.5))
+                        .foregroundStyle(StudioPalette.ink)
+
+                    kvRow("Version", engine.inspection.bundleVersion)
+                    kvRow("Unity", engine.inspection.unityVersion)
+                    kvRow("Loader", engine.inspection.bepInExVersion)
+                    kvRow("Arch", engine.inspection.architectureMode)
+                    kvRow(
+                        "Assembly-CSharp",
+                        engine.inspection.isVanillaAssembly ? "Vanilla Verified" : (engine.inspection.health == .missing ? "—" : "Modified")
+                    )
+
+                    HStack(spacing: 8) {
+                        Button("Reveal Folder") {
+                            engine.revealGameFolder()
+                        }
+                        .buttonStyle(SecondaryStudioButtonStyle())
+                        .disabled(engine.inspection.gameDirURL == nil)
+
+                        Button("Open Log") {
+                            engine.openLogFile()
+                        }
+                        .buttonStyle(SecondaryStudioButtonStyle())
+                        .disabled(engine.inspection.gameDirURL == nil)
+                    }
+                    .padding(.top, 4)
+                }
+                .padding(16)
+
+                HairlineDivider()
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("BepInEx Log Tail")
+                        .font(StudioFonts.section(13.5))
+                        .foregroundStyle(StudioPalette.ink)
+
+                    ScrollView([.vertical, .horizontal]) {
+                        Text(engine.inspection.lastLogTail)
+                            .font(StudioFonts.mono(10.5))
+                            .foregroundStyle(StudioPalette.mutedInk)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(height: 190)
+                    .padding(10)
+                    .background(StudioPalette.insetWell.opacity(0.6), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
+                .padding(16)
+
+                HairlineDivider()
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Activity")
+                        .font(StudioFonts.section(13.5))
+                        .foregroundStyle(StudioPalette.ink)
+
+                    if engine.activities.isEmpty {
+                        Text("Ready.")
+                            .font(StudioFonts.body(12))
+                            .foregroundStyle(StudioPalette.mutedInk)
+                    } else {
+                        ForEach(engine.activities.prefix(12)) { entry in
+                            HStack(alignment: .top, spacing: 6) {
+                                Text(entry.timestamp, format: .dateTime.hour().minute().second())
+                                    .font(StudioFonts.mono(10))
+                                    .foregroundStyle(StudioPalette.mutedInk)
+                                Text(entry.message)
+                                    .font(StudioFonts.body(11.5))
+                                    .foregroundStyle(entry.isError ? StudioPalette.danger : StudioPalette.ink)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+                }
+                .padding(16)
+            }
+        }
+        .background(StudioPalette.inspectorGround)
+    }
+
+    private func kvRow(_ key: String, _ value: String) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(key)
+                .font(StudioFonts.body(11.5))
+                .foregroundStyle(StudioPalette.mutedInk)
+            Spacer()
+            Text(value)
+                .font(StudioFonts.mono(11))
+                .foregroundStyle(StudioPalette.ink)
+                .multilineTextAlignment(.trailing)
+        }
+    }
+}

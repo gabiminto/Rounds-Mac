@@ -1,0 +1,770 @@
+import AppKit
+import CryptoKit
+import Foundation
+import Observation
+import UniformTypeIdentifiers
+
+@MainActor
+@Observable
+final class PatcherEngine {
+    var selectedSection: NavSection = .overview
+    var inspectorPresented: Bool = true
+    var inspection = GameInspection()
+    var installedMods: [InstalledMod] = []
+    var settings = PatchSettings()
+    var activities: [ActivityEntry] = []
+    var isBusy: Bool = false
+    var statusBanner: String?
+    var statusIsError: Bool = false
+    var isDragTargeted: Bool = false
+
+    private let fm = FileManager.default
+    private let savedAppPathKey = "RoundsMacPatcher.SavedAppPath"
+    private let savedSettingsKey = "RoundsMacPatcher.SettingsV1"
+
+    init() {
+        loadSavedSettings()
+        autoDetectGame()
+    }
+
+    // MARK: - Payload Resolution (App Bundle or Dev Workspace)
+
+    private var payloadsDir: URL? {
+        if let bundled = Bundle.main.resourceURL?.appendingPathComponent("Payloads"),
+           fm.fileExists(atPath: bundled.path) {
+            return bundled
+        }
+        // Fallback when running via `swift run` during development
+        let devRoot = URL(fileURLWithPath: "/Volumes/Gabi's SSD/CodingProjects/Rounds-Mac")
+        if fm.fileExists(atPath: devRoot.appendingPathComponent("dist/plugins").path) {
+            return devRoot
+        }
+        return nil
+    }
+
+    private func payloadFile(bundledName: String, devRelativePath: String) -> URL? {
+        if let bundled = Bundle.main.resourceURL?.appendingPathComponent("Payloads/\(bundledName)"),
+           fm.fileExists(atPath: bundled.path) {
+            return bundled
+        }
+        let devURL = URL(fileURLWithPath: "/Volumes/Gabi's SSD/CodingProjects/Rounds-Mac").appendingPathComponent(devRelativePath)
+        if fm.fileExists(atPath: devURL.path) {
+            return devURL
+        }
+        return nil
+    }
+
+    // MARK: - Detection & Inspection
+
+    func autoDetectGame() {
+        let home = fm.homeDirectoryForCurrentUser
+        var candidates: [URL] = []
+
+        if let saved = UserDefaults.standard.string(forKey: savedAppPathKey), !saved.isEmpty {
+            candidates.append(URL(fileURLWithPath: saved))
+        }
+
+        candidates.append(contentsOf: [
+            home.appendingPathComponent("Library/Application Support/Steam/steamapps/common/ROUNDS/ROUNDS.app"),
+            URL(fileURLWithPath: "/Volumes/Gabi's SSD/CodingProjects/Rounds-Mac/working-game/ROUNDS.app"),
+            URL(fileURLWithPath: "/Volumes/Gabi's SSD/CodingProjects/Rounds-Mac/ROUNDS.app")
+        ])
+
+        for candidate in candidates {
+            if isValidRoundsBundle(candidate) {
+                inspection.appURL = candidate
+                refreshInspection()
+                return
+            }
+        }
+
+        inspection = GameInspection()
+        installedMods = []
+        log("ROUNDS.app not auto-detected. Click Choose ROUNDS.app to locate your install.", isError: false)
+    }
+
+    func chooseGameBundle() {
+        let panel = NSOpenPanel()
+        panel.title = "Select ROUNDS.app"
+        panel.message = "Choose your Steam ROUNDS.app (native macOS 1.1.2 build)."
+        panel.allowedContentTypes = [.applicationBundle]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+
+        if let currentDir = inspection.gameDirURL {
+            panel.directoryURL = currentDir
+        } else {
+            let steamDir = fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Steam/steamapps/common/ROUNDS")
+            if fm.fileExists(atPath: steamDir.path) {
+                panel.directoryURL = steamDir
+            }
+        }
+
+        if panel.runModal() == .OK, let url = panel.url {
+            guard isValidRoundsBundle(url) else {
+                setBanner("Selected app is not a valid ROUNDS.app (missing Assembly-CSharp.dll).", isError: true)
+                return
+            }
+            UserDefaults.standard.set(url.path, forKey: savedAppPathKey)
+            inspection.appURL = url
+            refreshInspection()
+            setBanner("Selected \(url.path)", isError: false)
+        }
+    }
+
+    private func isValidRoundsBundle(_ url: URL) -> Bool {
+        let dll = url.appendingPathComponent("Contents/Resources/Data/Managed/Assembly-CSharp.dll")
+        return fm.fileExists(atPath: dll.path)
+    }
+
+    func refreshInspection() {
+        guard let appURL = inspection.appURL, isValidRoundsBundle(appURL) else {
+            inspection.health = .missing
+            installedMods = []
+            return
+        }
+
+        let gameDir = appURL.deletingLastPathComponent()
+        var info = GameInspection(appURL: appURL)
+
+        let plistURL = appURL.appendingPathComponent("Contents/Info.plist")
+        if let data = try? Data(contentsOf: plistURL),
+           let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] {
+            info.bundleVersion = (plist["CFBundleShortVersionString"] as? String) ?? "Unknown"
+            if let getInfo = plist["CFBundleGetInfoString"] as? String,
+               let range = getInfo.range(of: #"20\d\d\.\d+\.\d+[a-z0-9]*"#, options: .regularExpression) {
+                info.unityVersion = String(getInfo[range])
+            }
+        }
+
+        let assemblyURL = appURL.appendingPathComponent("Contents/Resources/Data/Managed/Assembly-CSharp.dll")
+        if let data = try? Data(contentsOf: assemblyURL) {
+            let digest = SHA256.hash(data: data)
+            let hex = digest.map { String(format: "%02x", $0) }.joined()
+            info.assemblySha256 = hex
+            info.isVanillaAssembly = (hex == GameInspection.vanillaAssemblySha256)
+        }
+
+        let doorstopURL = gameDir.appendingPathComponent("libdoorstop.dylib")
+        let runScriptURL = gameDir.appendingPathComponent("run_bepinex.sh")
+        let pluginsDir = gameDir.appendingPathComponent("BepInEx/plugins")
+
+        info.hasDoorstop = fm.fileExists(atPath: doorstopURL.path)
+        info.hasRunScript = fm.fileExists(atPath: runScriptURL.path)
+        info.hasUnlimitedContinue = fm.fileExists(atPath: pluginsDir.appendingPathComponent("RoundsUnlimitedContinue.dll").path)
+        info.hasMacFixes = fm.fileExists(atPath: pluginsDir.appendingPathComponent("RoundsMacFixes.dll").path)
+
+        if let doorstopVer = try? String(contentsOf: gameDir.appendingPathComponent(".doorstop_version"), encoding: .utf8) {
+            info.bepInExVersion = "BepInEx 5.4.23.6 (Doorstop \(doorstopVer.trimmingCharacters(in: .whitespacesAndNewlines)))"
+        } else if info.hasDoorstop {
+            info.bepInExVersion = "BepInEx 5 (macOS)"
+        }
+
+        if let scriptText = try? String(contentsOf: runScriptURL, encoding: .utf8) {
+            info.architectureMode = scriptText.contains("archpreference=\"x86_64\"") ? "x86_64 (Rosetta)" : "arm64 (Native)"
+        }
+
+        let logURL = gameDir.appendingPathComponent("BepInEx/LogOutput.log")
+        if let logText = try? String(contentsOf: logURL, encoding: .utf8) {
+            let lines = logText.components(separatedBy: .newlines)
+            info.lastLogTail = lines.suffix(35).joined(separator: "\n")
+        } else {
+            info.lastLogTail = "No BepInEx/LogOutput.log yet. Launch ROUNDS via Steam after patching."
+        }
+
+        if info.hasDoorstop && info.hasRunScript && info.hasUnlimitedContinue && info.hasMacFixes {
+            info.health = .patched
+        } else if info.hasDoorstop || info.hasRunScript || info.hasUnlimitedContinue || info.hasMacFixes {
+            info.health = .partial
+        } else {
+            info.health = .vanilla
+        }
+
+        inspection = info
+        scanInstalledMods(gameDir: gameDir)
+        loadConfigFromGameIfPresent(gameDir: gameDir)
+    }
+
+    // MARK: - Patch & Unpatch
+
+    func patchGame() {
+        guard let appURL = inspection.appURL, let gameDir = inspection.gameDirURL else {
+            setBanner("Choose a valid ROUNDS.app first.", isError: true)
+            return
+        }
+
+        guard let bepZip = payloadFile(bundledName: "BepInEx_macos_universal_5.4.23.6.zip", devRelativePath: ".tools/bepinex/BepInEx_macos_universal_5.4.23.6.zip"),
+              let continueDll = payloadFile(bundledName: "RoundsUnlimitedContinue.dll", devRelativePath: "dist/plugins/RoundsUnlimitedContinue.dll"),
+              let macFixesDll = payloadFile(bundledName: "RoundsMacFixes.dll", devRelativePath: "dist/plugins/RoundsMacFixes.dll") else {
+            setBanner("Missing embedded mod payloads. Rebuild mods/RoundsMods.sln first.", isError: true)
+            return
+        }
+
+        isBusy = true
+        defer { isBusy = false }
+
+        do {
+            // 1. Extract BepInEx 5 macOS Universal into game directory
+            try runProcess("/usr/bin/unzip", arguments: ["-oq", bepZip.path, "-d", gameDir.path])
+
+            // 2. Install bundled plugins
+            let pluginsDir = gameDir.appendingPathComponent("BepInEx/plugins")
+            try fm.createDirectory(at: pluginsDir, withIntermediateDirectories: true)
+
+            try replaceFile(from: continueDll, to: pluginsDir.appendingPathComponent("RoundsUnlimitedContinue.dll"))
+            try replaceFile(from: macFixesDll, to: pluginsDir.appendingPathComponent("RoundsMacFixes.dll"))
+
+            // 3. Patch run_bepinex.sh for ROUNDS.app, Metal Display Link fix, and chosen arch
+            let runScriptURL = gameDir.appendingPathComponent("run_bepinex.sh")
+            try configureRunScript(at: runScriptURL, appName: appURL.lastPathComponent)
+
+            // 4. Write Steam AppID fallback file (does not interfere with Steam launch)
+            let appIdURL = gameDir.appendingPathComponent("steam_appid.txt")
+            try "1557740\n".write(to: appIdURL, atomically: true, encoding: .utf8)
+
+            // 5. Write BepInEx mod config files
+            try writeConfigFiles(gameDir: gameDir)
+
+            // 6. Strip quarantine attributes & ensure executable permissions
+            _ = try? runProcess("/usr/bin/xattr", arguments: ["-cr", gameDir.appendingPathComponent("libdoorstop.dylib").path, runScriptURL.path])
+            try runProcess("/bin/chmod", arguments: ["+x", runScriptURL.path])
+
+            // 7. Restore vanilla Assembly-CSharp.dll if a leftover .vanilla_backup exists from an earlier mod attempt
+            let managedDir = appURL.appendingPathComponent("Contents/Resources/Data/Managed")
+            let oldBackup = managedDir.appendingPathComponent("Assembly-CSharp.dll.vanilla_backup")
+            let curAssembly = managedDir.appendingPathComponent("Assembly-CSharp.dll")
+            if !inspection.isVanillaAssembly && fm.fileExists(atPath: oldBackup.path) {
+                try replaceFile(from: oldBackup, to: curAssembly)
+                log("Restored clean vanilla Assembly-CSharp.dll from leftover backup.", isError: false)
+            }
+
+            saveSettingsToDefaults()
+            refreshInspection()
+            setBanner("Patched ROUNDS cleanly! Set the Steam Launch Option and launch via Steam for invites.", isError: false)
+        } catch {
+            setBanner("Patch failed: \(error.localizedDescription)", isError: true)
+        }
+    }
+
+    func unpatchGame() {
+        guard let gameDir = inspection.gameDirURL else { return }
+        isBusy = true
+        defer { isBusy = false }
+
+        let targets = [
+            "libdoorstop.dylib",
+            "run_bepinex.sh",
+            ".doorstop_version",
+            "changelog.txt",
+            "steam_appid.txt",
+            "BepInEx"
+        ]
+
+        do {
+            for name in targets {
+                let url = gameDir.appendingPathComponent(name)
+                if fm.fileExists(atPath: url.path) {
+                    try fm.removeItem(at: url)
+                }
+            }
+            refreshInspection()
+            setBanner("Removed BepInEx and all mods. ROUNDS.app is back to clean vanilla.", isError: false)
+        } catch {
+            setBanner("Restore failed: \(error.localizedDescription)", isError: true)
+        }
+    }
+
+    func applySettingsNow() {
+        saveSettingsToDefaults()
+        guard let gameDir = inspection.gameDirURL, let appURL = inspection.appURL else { return }
+        do {
+            if fm.fileExists(atPath: gameDir.appendingPathComponent("BepInEx").path) {
+                try writeConfigFiles(gameDir: gameDir)
+            }
+            let runScriptURL = gameDir.appendingPathComponent("run_bepinex.sh")
+            if fm.fileExists(atPath: runScriptURL.path) {
+                try configureRunScript(at: runScriptURL, appName: appURL.lastPathComponent)
+            }
+            refreshInspection()
+            setBanner("Saved settings to BepInEx/config and run_bepinex.sh.", isError: false)
+        } catch {
+            setBanner("Failed saving config: \(error.localizedDescription)", isError: true)
+        }
+    }
+
+    private func configureRunScript(at scriptURL: URL, appName: String) throws {
+        var text = try String(contentsOf: scriptURL, encoding: .utf8)
+
+        // Inject UNITY_USE_METAL_DISPLAY_LINK=0 right after shebang if enabled
+        let metalMarker = "# ROUNDS_MAC_PATCHER_METAL_FIX"
+        if !text.contains(metalMarker) {
+            let inject = settings.disableMetalDisplayLink
+                ? "#!/bin/sh\n\(metalMarker)\nexport UNITY_USE_METAL_DISPLAY_LINK=0\n"
+                : "#!/bin/sh\n\(metalMarker)\n# UNITY_USE_METAL_DISPLAY_LINK disabled by user\n"
+            text = text.replacingOccurrences(of: "#!/bin/sh\n", with: inject, options: [], range: text.range(of: "#!/bin/sh\n"))
+        } else {
+            let desired = settings.disableMetalDisplayLink
+                ? "export UNITY_USE_METAL_DISPLAY_LINK=0"
+                : "# UNITY_USE_METAL_DISPLAY_LINK disabled by user"
+            text = text.replacingOccurrences(of: "export UNITY_USE_METAL_DISPLAY_LINK=0", with: desired)
+            text = text.replacingOccurrences(of: "# UNITY_USE_METAL_DISPLAY_LINK disabled by user", with: desired)
+        }
+
+        // Set executable_name="ROUNDS.app"
+        text = text.replacingOccurrences(
+            of: #"executable_name="[^"]*""#,
+            with: "executable_name=\"\(appName)\"",
+            options: .regularExpression
+        )
+
+        // Set architecture preference (native arm64 default, or Rosetta x86_64 if requested)
+        let archPref = settings.forceRosettaX64 ? "x86_64" : "arm64,x86_64"
+        text = text.replacingOccurrences(
+            of: #"archpreference="[^"]*""#,
+            with: "archpreference=\"\(archPref)\"",
+            options: .regularExpression
+        )
+
+        try text.write(to: scriptURL, atomically: true, encoding: .utf8)
+    }
+
+    private func writeConfigFiles(gameDir: URL) throws {
+        let cfgDir = gameDir.appendingPathComponent("BepInEx/config")
+        try fm.createDirectory(at: cfgDir, withIntermediateDirectories: true)
+
+        let continueCfg = """
+        ## Generated by RoundsMacPatcher
+        [Continue]
+        Enabled = \(settings.continueEnabled ? "true" : "false")
+        InitialRoundsToWin = \(settings.initialRoundsToWin)
+        ExtraRoundsPerContinue = \(settings.extraRoundsPerContinue)
+        OfferRematchOnOfflineDecline = \(settings.offerRematchOnOfflineDecline ? "true" : "false")
+        OnlineSyncTimeoutSeconds = \(settings.onlineSyncTimeoutSeconds)
+
+        [UI]
+        MaxVisibleRoundPips = \(settings.maxVisibleRoundPips)
+        CompactCardBarThreshold = \(settings.compactCardBarThreshold)
+        """
+        try continueCfg.write(
+            to: cfgDir.appendingPathComponent("com.keatonlyons.rounds.unlimitedcontinue.cfg"),
+            atomically: true,
+            encoding: .utf8
+        )
+
+        let macFixesCfg = """
+        ## Generated by RoundsMacPatcher
+        [Display]
+        TargetFPS = \(settings.targetFPS)
+        VSyncMode = \(settings.vSyncMode)
+        RenderScale = \(String(format: "%.2f", settings.renderScale))
+        GcTimeSliceMs = \(String(format: "%.1f", settings.gcTimeSliceMs))
+
+        [Graphics]
+        FixMetalLightmapFormat = \(settings.fixMetalLightmapFormat ? "true" : "false")
+        LightmapDownscaleMultiplier = \(String(format: "%.2f", settings.lightmapDownscaleMultiplier))
+        EnableSoftShadows = \(settings.enableSoftShadows ? "true" : "false")
+        MaxDynamicLights = \(settings.maxDynamicLights)
+        ReducePostProcessing = \(settings.reducePostProcessing ? "true" : "false")
+        DisableBackgroundArt = \(settings.disableBackgroundArt ? "true" : "false")
+
+        [Particles]
+        FixBulletMaterialLeak = \(settings.fixBulletMaterialLeak ? "true" : "false")
+        MaxBulletHitSpawnsPerFrame = \(settings.maxBulletHitSpawnsPerFrame)
+        FixSlowMoParticleStorm = \(settings.fixSlowMoParticleStorm ? "true" : "false")
+        ParticleRateMultiplier = \(String(format: "%.2f", settings.particleRateMultiplier))
+
+        [Stability]
+        FixMapLoadRace = \(settings.fixMapLoadRace ? "true" : "false")
+        MapLoadTimeoutSeconds = 6
+
+        [Compatibility]
+        EnableModShaderFallback = \(settings.enableModShaderFallback ? "true" : "false")
+        """
+        try macFixesCfg.write(
+            to: cfgDir.appendingPathComponent("com.keatonlyons.rounds.macfixes.cfg"),
+            atomically: true,
+            encoding: .utf8
+        )
+    }
+
+    // MARK: - Drag-and-Drop Thunderstore Mod Installation
+
+    func openImportModPanel() {
+        let panel = NSOpenPanel()
+        panel.title = "Import Thunderstore Mod (.zip)"
+        panel.allowedContentTypes = [.zip]
+        panel.allowsMultipleSelection = true
+        if panel.runModal() == .OK {
+            for url in panel.urls {
+                importThunderstoreZip(url: url)
+            }
+        }
+    }
+
+    func importThunderstoreZip(url: URL) {
+        guard let gameDir = inspection.gameDirURL else {
+            setBanner("Select ROUNDS.app and patch it before importing Thunderstore mods.", isError: true)
+            return
+        }
+
+        let pluginsDir = gameDir.appendingPathComponent("BepInEx/plugins")
+        if !fm.fileExists(atPath: pluginsDir.path) {
+            patchGame()
+        }
+
+        let tempDir = fm.temporaryDirectory.appendingPathComponent("rounds-mod-\(UUID().uuidString)")
+        do {
+            try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+            defer { try? fm.removeItem(at: tempDir) }
+
+            try runProcess("/usr/bin/unzip", arguments: ["-oq", url.path, "-d", tempDir.path])
+
+            // Parse manifest.json if present
+            let manifestURL = tempDir.appendingPathComponent("manifest.json")
+            var manifest: ThunderstoreManifest?
+            if let data = try? Data(contentsOf: manifestURL) {
+                manifest = try? JSONDecoder().decode(ThunderstoreManifest.self, from: data)
+            }
+
+            let modName = manifest?.name ?? url.deletingPathExtension().lastPathComponent
+            if modName.lowercased().contains("bepinexpack") {
+                setBanner("Skipped \(modName): native macOS BepInEx 5.4.23.6 is already installed (Windows winhttp.dll is not needed on Mac).", isError: false)
+                return
+            }
+
+            // Collect plugin DLLs (excluding BepInEx core / Windows doorstop)
+            var foundDlls: [URL] = []
+            if let enumerator = fm.enumerator(at: tempDir, includingPropertiesForKeys: nil) {
+                for case let fileURL as URL in enumerator {
+                    let ext = fileURL.pathExtension.lowercased()
+                    let fname = fileURL.lastPathComponent.lowercased()
+                    if ext == "dll" && fname != "winhttp.dll" && !fileURL.path.contains("/core/") {
+                        foundDlls.append(fileURL)
+                    }
+                }
+            }
+
+            guard !foundDlls.isEmpty else {
+                setBanner("No plugin .dll files found inside \(url.lastPathComponent).", isError: true)
+                return
+            }
+
+            let safeFolder = modName.replacingOccurrences(of: #"[^A-Za-z0-9._-]"#, with: "_", options: .regularExpression)
+            let destFolder = pluginsDir.appendingPathComponent(safeFolder)
+            if fm.fileExists(atPath: destFolder.path) {
+                try fm.removeItem(at: destFolder)
+            }
+            try fm.createDirectory(at: destFolder, withIntermediateDirectories: true)
+
+            // Copy manifest.json alongside for metadata display
+            if fm.fileExists(atPath: manifestURL.path) {
+                try replaceFile(from: manifestURL, to: destFolder.appendingPathComponent("manifest.json"))
+            }
+
+            // Copy plugins subtree or DLLs + companion assets
+            let pluginSubdirs = [
+                tempDir.appendingPathComponent("BepInEx/plugins"),
+                tempDir.appendingPathComponent("plugins")
+            ]
+            if let srcPlugins = pluginSubdirs.first(where: { fm.fileExists(atPath: $0.path) }) {
+                let contents = try fm.contentsOfDirectory(at: srcPlugins, includingPropertiesForKeys: nil)
+                for item in contents {
+                    try fm.copyItem(at: item, to: destFolder.appendingPathComponent(item.lastPathComponent))
+                }
+            } else {
+                for dll in foundDlls {
+                    try replaceFile(from: dll, to: destFolder.appendingPathComponent(dll.lastPathComponent))
+                }
+            }
+
+            let deps = manifest?.dependencies ?? []
+            let needsLegacy = deps.contains { $0.lowercased().contains("unboundlib") || $0.lowercased().contains("mmhook") }
+            refreshInspection()
+            if needsLegacy {
+                setBanner("Installed \(modName) (note: depends on legacy UnboundLib/2019 hooks; Metal shader fallback is enabled).", isError: false)
+            } else {
+                setBanner("Installed Thunderstore mod: \(modName) (\(foundDlls.count) DLL\(foundDlls.count == 1 ? "" : "s")).", isError: false)
+            }
+        } catch {
+            setBanner("Failed to import \(url.lastPathComponent): \(error.localizedDescription)", isError: true)
+        }
+    }
+
+    func toggleMod(_ mod: InstalledMod) {
+        let currentURL = mod.fileURL
+        let newURL: URL
+        if mod.isEnabled {
+            newURL = currentURL.appendingPathExtension("disabled")
+        } else if currentURL.pathExtension == "disabled" {
+            newURL = currentURL.deletingPathExtension()
+        } else {
+            return
+        }
+
+        do {
+            try fm.moveItem(at: currentURL, to: newURL)
+            refreshInspection()
+            setBanner("\(mod.isEnabled ? "Disabled" : "Enabled") \(mod.name).", isError: false)
+        } catch {
+            setBanner("Could not toggle \(mod.name): \(error.localizedDescription)", isError: true)
+        }
+    }
+
+    func removeMod(_ mod: InstalledMod) {
+        guard !mod.isBundledCore else { return }
+        do {
+            if mod.folderURL.lastPathComponent != "plugins" {
+                try fm.removeItem(at: mod.folderURL)
+            } else {
+                try fm.removeItem(at: mod.fileURL)
+            }
+            refreshInspection()
+            setBanner("Removed \(mod.name).", isError: false)
+        } catch {
+            setBanner("Could not remove \(mod.name): \(error.localizedDescription)", isError: true)
+        }
+    }
+
+    private func scanInstalledMods(gameDir: URL) {
+        let pluginsDir = gameDir.appendingPathComponent("BepInEx/plugins")
+        guard fm.fileExists(atPath: pluginsDir.path) else {
+            installedMods = []
+            return
+        }
+
+        var mods: [InstalledMod] = []
+        if let enumerator = fm.enumerator(at: pluginsDir, includingPropertiesForKeys: nil) {
+            for case let fileURL as URL in enumerator {
+                let name = fileURL.lastPathComponent
+                let isEnabledDll = name.hasSuffix(".dll")
+                let isDisabledDll = name.hasSuffix(".dll.disabled")
+                guard isEnabledDll || isDisabledDll else { continue }
+
+                let folder = fileURL.deletingLastPathComponent()
+                let baseName = name
+                    .replacingOccurrences(of: ".dll.disabled", with: "")
+                    .replacingOccurrences(of: ".dll", with: "")
+
+                let isCore = (baseName == "RoundsUnlimitedContinue" || baseName == "RoundsMacFixes")
+                var displayName = baseName
+                var version = "1.0.0"
+                var desc = ""
+                var hasLegacy = false
+                var warnText: String?
+
+                if baseName == "RoundsUnlimitedContinue" {
+                    displayName = "ROUNDS Unlimited Continue"
+                    desc = "Infinite Continue past 5 rounds keeping all stacked cards (Mac + Windows 1.1.2 synced)."
+                } else if baseName == "RoundsMacFixes" {
+                    displayName = "ROUNDS macOS Fixes & Optimizations"
+                    desc = "Metal lightmap fix, bullet material-leak fix, slow-mo particle fix, FPS cap, MapManager race fix, and Metal shader fallback."
+                } else {
+                    let manifestURL = folder.appendingPathComponent("manifest.json")
+                    if let data = try? Data(contentsOf: manifestURL),
+                       let manifest = try? JSONDecoder().decode(ThunderstoreManifest.self, from: data) {
+                        displayName = manifest.name ?? baseName
+                        version = manifest.version_number ?? "—"
+                        desc = manifest.description ?? "Imported Thunderstore plugin."
+                        let deps = manifest.dependencies ?? []
+                        if deps.contains(where: { $0.lowercased().contains("unboundlib") || $0.lowercased().contains("mmhook") }) {
+                            hasLegacy = true
+                            warnText = "Targets legacy 2019 UnboundLib/MMHook — may not load cleanly on 1.1.2."
+                        }
+                    } else {
+                        desc = "Third-party BepInEx plugin."
+                    }
+                }
+
+                mods.append(InstalledMod(
+                    id: fileURL.path,
+                    name: displayName,
+                    version: version,
+                    description: desc,
+                    fileURL: fileURL,
+                    folderURL: folder,
+                    isBundledCore: isCore,
+                    isEnabled: isEnabledDll,
+                    hasLegacyWarning: hasLegacy,
+                    warningText: warnText
+                ))
+            }
+        }
+
+        installedMods = mods.sorted { a, b in
+            if a.isBundledCore != b.isBundledCore { return a.isBundledCore }
+            return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
+        }
+    }
+
+    // MARK: - Windows Friend Export & Steam Helpers
+
+    func exportWindowsInstaller() {
+        guard let sourceZip = payloadFile(bundledName: "RoundsUnlimited-Windows-Installer.zip", devRelativePath: "dist/RoundsUnlimited-Windows-Installer.zip") else {
+            setBanner("Windows installer bundle not found. Run installer-win/build-windows-bundle.sh first.", isError: true)
+            return
+        }
+
+        let panel = NSSavePanel()
+        panel.title = "Export Windows Friend Installer"
+        panel.nameFieldStringValue = "RoundsUnlimited-Windows-Installer.zip"
+        panel.allowedContentTypes = [.zip]
+
+        if panel.runModal() == .OK, let destURL = panel.url {
+            do {
+                let stage = fm.temporaryDirectory.appendingPathComponent("win-export-\(UUID().uuidString)")
+                try fm.createDirectory(at: stage, withIntermediateDirectories: true)
+                defer { try? fm.removeItem(at: stage) }
+
+                try runProcess("/usr/bin/unzip", arguments: ["-oq", sourceZip.path, "-d", stage.path])
+
+                // Inject matching Continue settings so both players match immediately
+                let cfgURL = stage.appendingPathComponent("RoundsUnlimited-Windows-Installer/payload/com.keatonlyons.rounds.unlimitedcontinue.cfg")
+                let cfg = """
+                [Continue]
+                Enabled = true
+                InitialRoundsToWin = \(settings.initialRoundsToWin)
+                ExtraRoundsPerContinue = \(settings.extraRoundsPerContinue)
+                OfferRematchOnOfflineDecline = true
+                OnlineSyncTimeoutSeconds = \(settings.onlineSyncTimeoutSeconds)
+
+                [UI]
+                MaxVisibleRoundPips = \(settings.maxVisibleRoundPips)
+                CompactCardBarThreshold = \(settings.compactCardBarThreshold)
+                """
+                try cfg.write(to: cfgURL, atomically: true, encoding: .utf8)
+
+                if fm.fileExists(atPath: destURL.path) {
+                    try fm.removeItem(at: destURL)
+                }
+                try runProcess("/usr/bin/zip", arguments: ["-qr", destURL.path, "RoundsUnlimited-Windows-Installer"], currentDirectory: stage)
+                setBanner("Exported Windows installer to \(destURL.lastPathComponent) (Initial=\(settings.initialRoundsToWin), +\(settings.extraRoundsPerContinue)/continue).", isError: false)
+                NSWorkspace.shared.activateFileViewerSelecting([destURL])
+            } catch {
+                setBanner("Export failed: \(error.localizedDescription)", isError: true)
+            }
+        }
+    }
+
+    func copySteamLaunchOption() {
+        let opt = inspection.steamLaunchOption
+        guard !opt.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(opt, forType: .string)
+        setBanner("Copied Steam Launch Option to clipboard.", isError: false)
+    }
+
+    func copyDiscordFriendInstructions() {
+        let text = """
+        How to install ROUNDS Unlimited Continue (Windows Steam 1.1.2):
+        1. Stay on normal default Steam ROUNDS (do NOT switch to old-rounds-for-mods).
+        2. Unzip `RoundsUnlimited-Windows-Installer.zip` and double-click `Install-RoundsMod.bat`.
+        3. Click "Install / Update Mod", launch ROUNDS from Steam, and join my Steam Invite or Room Code!
+        (Initial rounds: \(settings.initialRoundsToWin), +\(settings.extraRoundsPerContinue) rounds per Continue — all cards stay stacked!)
+        """
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        setBanner("Copied Discord instructions for your Windows friend.", isError: false)
+    }
+
+    func launchViaSteam() {
+        if let url = URL(string: "steam://rungameid/1557740") {
+            NSWorkspace.shared.open(url)
+            log("Opened steam://rungameid/1557740 (native Steam Overlay & invites enabled).", isError: false)
+        }
+    }
+
+    func revealGameFolder() {
+        if let dir = inspection.gameDirURL {
+            NSWorkspace.shared.activateFileViewerSelecting([dir])
+        }
+    }
+
+    func openLogFile() {
+        if let dir = inspection.gameDirURL {
+            let logURL = dir.appendingPathComponent("BepInEx/LogOutput.log")
+            if fm.fileExists(atPath: logURL.path) {
+                NSWorkspace.shared.open(logURL)
+            }
+        }
+    }
+
+    // MARK: - Persistence & Process Helpers
+
+    private func loadSavedSettings() {
+        if let data = UserDefaults.standard.data(forKey: savedSettingsKey),
+           let decoded = try? JSONDecoder().decode(PatchSettings.self, from: data) {
+            settings = decoded
+        }
+    }
+
+    private func saveSettingsToDefaults() {
+        if let data = try? JSONEncoder().encode(settings) {
+            UserDefaults.standard.set(data, forKey: savedSettingsKey)
+        }
+    }
+
+    private func loadConfigFromGameIfPresent(gameDir: URL) {
+        let cfgDir = gameDir.appendingPathComponent("BepInEx/config")
+        if let contText = try? String(contentsOf: cfgDir.appendingPathComponent("com.keatonlyons.rounds.unlimitedcontinue.cfg"), encoding: .utf8) {
+            if let v = parseInt(contText, key: "InitialRoundsToWin") { settings.initialRoundsToWin = v }
+            if let v = parseInt(contText, key: "ExtraRoundsPerContinue") { settings.extraRoundsPerContinue = v }
+        }
+    }
+
+    private func parseInt(_ text: String, key: String) -> Int? {
+        for line in text.components(separatedBy: .newlines) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("\(key)") {
+                let parts = trimmed.split(separator: "=", maxSplits: 1)
+                if parts.count == 2, let n = Int(parts[1].trimmingCharacters(in: .whitespaces)) {
+                    return n
+                }
+            }
+        }
+        return nil
+    }
+
+    private func replaceFile(from src: URL, to dst: URL) throws {
+        if fm.fileExists(atPath: dst.path) {
+            try fm.removeItem(at: dst)
+        }
+        try fm.copyItem(at: src, to: dst)
+    }
+
+    @discardableResult
+    private func runProcess(_ executable: String, arguments: [String], currentDirectory: URL? = nil) throws -> String {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: executable)
+        proc.arguments = arguments
+        if let cwd = currentDirectory {
+            proc.currentDirectoryURL = cwd
+        }
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = pipe
+        try proc.run()
+        proc.waitUntilExit()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        let out = String(data: data, encoding: .utf8) ?? ""
+        if proc.terminationStatus != 0 {
+            throw NSError(domain: "RoundsMacPatcher", code: Int(proc.terminationStatus), userInfo: [
+                NSLocalizedDescriptionKey: out.isEmpty ? "\(executable) exited with code \(proc.terminationStatus)" : out
+            ])
+        }
+        return out
+    }
+
+    private func setBanner(_ message: String, isError: Bool) {
+        statusBanner = message
+        statusIsError = isError
+        log(message, isError: isError)
+    }
+
+    private func log(_ message: String, isError: Bool) {
+        activities.insert(ActivityEntry(timestamp: Date(), message: message, isError: isError), at: 0)
+        if activities.count > 40 {
+            activities.removeLast(activities.count - 40)
+        }
+    }
+}
