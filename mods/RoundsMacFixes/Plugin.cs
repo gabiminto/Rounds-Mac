@@ -169,6 +169,7 @@ namespace RoundsMacFixes
             _harmony.PatchAll(typeof(ArtHandlerPatches));
             _harmony.PatchAll(typeof(MapManagerPatches));
             _harmony.PatchAll(typeof(UiVersionBadgePatches));
+            SceneManager.sceneLoaded += UiVersionBadgePatches.OnSceneLoaded;
             if (EnableModShaderFallback.Value)
             {
                 _harmony.PatchAll(typeof(MetalShaderFallbackPatches));
@@ -176,6 +177,11 @@ namespace RoundsMacFixes
             }
 
             Log.LogInfo($"{PluginName} v{PluginVersion} loaded on {SystemInfo.graphicsDeviceName} ({SystemInfo.graphicsDeviceType}).");
+        }
+
+        private void Start()
+        {
+            UiVersionBadgePatches.ApplyToAllExisting();
         }
 
         private void Update()
@@ -189,6 +195,7 @@ namespace RoundsMacFixes
 
         private void OnDestroy()
         {
+            SceneManager.sceneLoaded -= UiVersionBadgePatches.OnSceneLoaded;
             SceneManager.sceneLoaded -= MetalShaderFallbackPatches.OnSceneLoaded;
             _harmony?.UnpatchSelf();
         }
@@ -772,18 +779,41 @@ namespace RoundsMacFixes
     internal static class UiVersionBadgePatches
     {
         private static readonly FieldInfo TextField = AccessTools.Field(typeof(UIVersion), "m_text");
+        private const string TagMarker = "Mac Fixes";
+
+        internal static void OnSceneLoaded(Scene scene, LoadSceneMode mode)
+        {
+            ApplyToAllExisting();
+        }
+
+        internal static void ApplyToAllExisting()
+        {
+            UIVersion[] versions = UnityEngine.Object.FindObjectsOfType<UIVersion>(true);
+            for (int i = 0; i < versions.Length; i++)
+            {
+                Apply(versions[i]);
+            }
+        }
 
         [HarmonyPatch(typeof(UIVersion), "Awake")]
         [HarmonyPostfix]
         private static void AwakePostfix(UIVersion __instance)
         {
-            var tmp = TextField?.GetValue(__instance) as TextMeshProUGUI;
-            if (tmp == null) return;
+            Apply(__instance);
+        }
 
+        private static void Apply(UIVersion version)
+        {
+            if (version == null) return;
+            var tmp = (TextField?.GetValue(version) as TextMeshProUGUI) ?? version.GetComponent<TextMeshProUGUI>();
+            if (tmp == null || string.IsNullOrEmpty(tmp.text) || tmp.text.Contains(TagMarker)) return;
+
+            tmp.richText = true;
+            tmp.alignment = TextAlignmentOptions.BottomRight;
             tmp.enableWordWrapping = false;
             tmp.overflowMode = TextOverflowModes.Overflow;
             string fpsTag = Plugin.TargetFPS.Value > 0 ? $"{Plugin.TargetFPS.Value} FPS" : "Uncapped";
-            tmp.text += $"  |  Mac Fixes ({fpsTag})";
+            tmp.text = $"<color=#7FD8A8>{TagMarker} ({fpsTag})</color>  •  " + tmp.text;
         }
     }
 }

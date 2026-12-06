@@ -10,6 +10,7 @@ using Photon.Pun;
 using TMPro;
 using UnityEngine;
 using UnityEngine.Localization;
+using UnityEngine.SceneManagement;
 using UnityEngine.UI;
 
 namespace RoundsUnlimitedContinue
@@ -83,12 +84,19 @@ namespace RoundsUnlimitedContinue
             _harmony.PatchAll(typeof(RoundCounterPatches));
             _harmony.PatchAll(typeof(CardBarPatches));
             _harmony.PatchAll(typeof(UiVersionBadgePatches));
+            SceneManager.sceneLoaded += UiVersionBadgePatches.OnSceneLoaded;
 
             Log.LogInfo($"{PluginName} v{PluginVersion} loaded (Initial={InitialRoundsToWin.Value}, +{ExtraRoundsPerContinue.Value}/continue).");
         }
 
+        private void Start()
+        {
+            UiVersionBadgePatches.ApplyToAllExisting();
+        }
+
         private void OnDestroy()
         {
+            SceneManager.sceneLoaded -= UiVersionBadgePatches.OnSceneLoaded;
             _harmony?.UnpatchSelf();
         }
     }
@@ -491,18 +499,42 @@ namespace RoundsUnlimitedContinue
     internal static class UiVersionBadgePatches
     {
         private static readonly FieldInfo TextField = AccessTools.Field(typeof(UIVersion), "m_text");
+        private const string TagMarker = "Unlimited Continue";
+
+        internal static void OnSceneLoaded(Scene scene, LoadSceneMode mode)
+        {
+            ApplyToAllExisting();
+        }
+
+        internal static void ApplyToAllExisting()
+        {
+            if (!Plugin.Enabled.Value) return;
+            UIVersion[] versions = UnityEngine.Object.FindObjectsOfType<UIVersion>(true);
+            for (int i = 0; i < versions.Length; i++)
+            {
+                Apply(versions[i]);
+            }
+        }
 
         [HarmonyPatch(typeof(UIVersion), "Awake")]
         [HarmonyPostfix]
         private static void AwakePostfix(UIVersion __instance)
         {
             if (!Plugin.Enabled.Value) return;
-            var tmp = TextField?.GetValue(__instance) as TextMeshProUGUI;
-            if (tmp == null) return;
+            Apply(__instance);
+        }
 
+        private static void Apply(UIVersion version)
+        {
+            if (version == null) return;
+            var tmp = (TextField?.GetValue(version) as TextMeshProUGUI) ?? version.GetComponent<TextMeshProUGUI>();
+            if (tmp == null || string.IsNullOrEmpty(tmp.text) || tmp.text.Contains(TagMarker)) return;
+
+            tmp.richText = true;
+            tmp.alignment = TextAlignmentOptions.BottomRight;
             tmp.enableWordWrapping = false;
             tmp.overflowMode = TextOverflowModes.Overflow;
-            tmp.text += $"  |  Unlimited Continue (+{Plugin.ExtraRoundsPerContinue.Value})";
+            tmp.text = $"<color=#F5A623>{TagMarker} (+{Plugin.ExtraRoundsPerContinue.Value})</color>  •  " + tmp.text;
         }
     }
 }
