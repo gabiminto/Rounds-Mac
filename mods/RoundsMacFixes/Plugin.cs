@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using BepInEx;
 using BepInEx.Configuration;
 using BepInEx.Logging;
@@ -225,16 +226,28 @@ namespace RoundsMacFixes
             }
 
             float scale = Mathf.Clamp(RenderScale.Value, 0.5f, 1.0f);
-            if (scale < 0.999f && Screen.width >= 2000)
+            float desired = (scale < 0.999f && Screen.width >= 2000) ? scale : 1.0f;
+            try
             {
-                try
+                if (Mathf.Abs(ScalableBufferManager.widthScaleFactor - desired) > 0.001f ||
+                    Mathf.Abs(ScalableBufferManager.heightScaleFactor - desired) > 0.001f)
                 {
-                    ScalableBufferManager.ResizeBuffers(scale, scale);
+                    ScalableBufferManager.ResizeBuffers(desired, desired);
                 }
-                catch
+
+                Camera mainCam = Camera.main;
+                if (mainCam != null)
                 {
-                    // Non-fatal on platforms without scalable buffers.
+                    bool wantDynamic = desired < 0.999f;
+                    if (mainCam.allowDynamicResolution != wantDynamic)
+                    {
+                        mainCam.allowDynamicResolution = wantDynamic;
+                    }
                 }
+            }
+            catch
+            {
+                // Non-fatal on platforms without scalable buffers.
             }
         }
     }
@@ -299,8 +312,7 @@ namespace RoundsMacFixes
         private static readonly FieldInfo LightmapFormatField = AccessTools.Field(typeof(SFRenderer), "lightmapFormat");
         private static readonly FieldInfo LightmapFormatHdrField = AccessTools.Field(typeof(SFRenderer), "lightmapFormatHDR");
         private static readonly HashSet<int> PatchedRenderers = new HashSet<int>();
-
-        private static List<SFLight> _savedLights;
+        private static readonly List<SFLight> TrimmedLights = new List<SFLight>(128);
 
         [HarmonyPatch(typeof(SFRenderer), "OnPreRender")]
         [HarmonyPrefix]
@@ -313,11 +325,14 @@ namespace RoundsMacFixes
 
                 if (Plugin.FixMetalLightmapFormat.Value)
                 {
-                    RenderTextureFormat targetFmt = SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.ARGBHalf)
+                    RenderTextureFormat sdrFmt = SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.ARGB32)
+                        ? RenderTextureFormat.ARGB32
+                        : RenderTextureFormat.BGRA32;
+                    RenderTextureFormat hdrFmt = SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.ARGBHalf)
                         ? RenderTextureFormat.ARGBHalf
-                        : RenderTextureFormat.ARGB32;
-                    LightmapFormatField?.SetValue(__instance, targetFmt);
-                    LightmapFormatHdrField?.SetValue(__instance, targetFmt);
+                        : sdrFmt;
+                    LightmapFormatField?.SetValue(__instance, sdrFmt);
+                    LightmapFormatHdrField?.SetValue(__instance, hdrFmt);
                 }
 
                 float mult = Mathf.Clamp(Plugin.LightmapDownscaleMultiplier.Value, 1.0f, 3.0f);
@@ -333,16 +348,16 @@ namespace RoundsMacFixes
                 __instance._shadows = false;
             }
 
-            // Cap excessive dynamic lights (e.g., 100+ stacked-card bullets) for this render pass.
+            // Cap excessive dynamic lights (e.g., 100+ stacked-card bullets) with zero per-frame allocations.
+            TrimmedLights.Clear();
             int cap = Mathf.Clamp(Plugin.MaxDynamicLights.Value, 8, 128);
             if (SFLight._lights != null && SFLight._lights.Count > cap)
             {
-                _savedLights = new List<SFLight>(SFLight._lights);
+                for (int i = cap; i < SFLight._lights.Count; i++)
+                {
+                    TrimmedLights.Add(SFLight._lights[i]);
+                }
                 SFLight._lights.RemoveRange(cap, SFLight._lights.Count - cap);
-            }
-            else
-            {
-                _savedLights = null;
             }
         }
 
@@ -350,11 +365,10 @@ namespace RoundsMacFixes
         [HarmonyFinalizer]
         private static void OnPreRenderFinalizer()
         {
-            if (_savedLights != null)
+            if (TrimmedLights.Count > 0 && SFLight._lights != null)
             {
-                SFLight._lights.Clear();
-                SFLight._lights.AddRange(_savedLights);
-                _savedLights = null;
+                SFLight._lights.AddRange(TrimmedLights);
+                TrimmedLights.Clear();
             }
         }
     }
@@ -526,8 +540,8 @@ namespace RoundsMacFixes
     internal static class MapManagerPatches
     {
         private static readonly MethodInfo OnLevelFinishedMethod = AccessTools.Method(typeof(MapManager), "OnLevelFinishedLoading");
-        private static readonly Dictionary<MapManager, UnityEngine.Events.UnityAction<Scene, LoadSceneMode>> Handlers =
-            new Dictionary<MapManager, UnityEngine.Events.UnityAction<Scene, LoadSceneMode>>();
+        private static readonly ConditionalWeakTable<MapManager, UnityEngine.Events.UnityAction<Scene, LoadSceneMode>> Handlers =
+            new ConditionalWeakTable<MapManager, UnityEngine.Events.UnityAction<Scene, LoadSceneMode>>();
 
         [HarmonyPatch(typeof(MapManager), "RPCA_LoadLevel")]
         [HarmonyPrefix]
@@ -543,7 +557,7 @@ namespace RoundsMacFixes
                         typeof(UnityEngine.Events.UnityAction<Scene, LoadSceneMode>),
                         __instance,
                         OnLevelFinishedMethod);
-                    Handlers[__instance] = handler;
+                    Handlers.Add(__instance, handler);
                 }
 
                 // Subscribe BEFORE LoadScene (deduplicated) so synchronous/fast loads never miss the callback.
@@ -627,14 +641,41 @@ namespace RoundsMacFixes
         [HarmonyPostfix]
         private static void AssetBundleLoadAssetPostfix(UnityEngine.Object __result)
         {
-            if (!Plugin.EnableModShaderFallback.Value || __result == null) return;
+            FixLoadedObject(__result);
+        }
+
+        [HarmonyPatch(typeof(AssetBundle), nameof(AssetBundle.LoadAllAssets), new[] { typeof(Type) })]
+        [HarmonyPostfix]
+        private static void AssetBundleLoadAllAssetsPostfix(UnityEngine.Object[] __result)
+        {
+            if (__result == null) return;
+            for (int i = 0; i < __result.Length; i++)
+            {
+                FixLoadedObject(__result[i]);
+            }
+        }
+
+        [HarmonyPatch(typeof(AssetBundle), nameof(AssetBundle.LoadAssetWithSubAssets), new[] { typeof(string), typeof(Type) })]
+        [HarmonyPostfix]
+        private static void AssetBundleLoadSubAssetsPostfix(UnityEngine.Object[] __result)
+        {
+            if (__result == null) return;
+            for (int i = 0; i < __result.Length; i++)
+            {
+                FixLoadedObject(__result[i]);
+            }
+        }
+
+        private static void FixLoadedObject(UnityEngine.Object obj)
+        {
+            if (!Plugin.EnableModShaderFallback.Value || obj == null) return;
             EnsureBuiltInShaders();
 
-            if (__result is GameObject go)
+            if (obj is GameObject go)
             {
                 FixGameObjectShaders(go);
             }
-            else if (__result is Material mat)
+            else if (obj is Material mat)
             {
                 FixMaterial(mat, isUi: false, isTmp: false);
             }
@@ -648,9 +689,17 @@ namespace RoundsMacFixes
             for (int i = 0; i < graphics.Length; i++)
             {
                 Graphic g = graphics[i];
-                if (g == null || g.material == null) continue;
-                bool isTmp = g is TMP_Text;
-                FixMaterial(g.material, isUi: !isTmp, isTmp: isTmp);
+                if (g == null) continue;
+                if (g is TMP_Text tmp)
+                {
+                    if (tmp.fontSharedMaterial != null) FixMaterial(tmp.fontSharedMaterial, isUi: false, isTmp: true);
+                    if (tmp.font != null && tmp.font.material != null) FixMaterial(tmp.font.material, isUi: false, isTmp: true);
+                    if (tmp.materialForRendering != null) FixMaterial(tmp.materialForRendering, isUi: false, isTmp: true);
+                }
+                else if (g.material != null)
+                {
+                    FixMaterial(g.material, isUi: true, isTmp: false);
+                }
             }
 
             Renderer[] renderers = root.GetComponentsInChildren<Renderer>(true);
@@ -658,13 +707,14 @@ namespace RoundsMacFixes
             {
                 Renderer r = renderers[i];
                 if (r == null) continue;
+                bool isTmp = r.GetComponent<TMP_Text>() != null;
                 Material[] mats = r.sharedMaterials;
                 if (mats == null) continue;
                 for (int j = 0; j < mats.Length; j++)
                 {
                     if (mats[j] != null)
                     {
-                        FixMaterial(mats[j], isUi: false, isTmp: false);
+                        FixMaterial(mats[j], isUi: false, isTmp: isTmp);
                     }
                 }
             }

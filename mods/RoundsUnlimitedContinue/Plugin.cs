@@ -105,6 +105,7 @@ namespace RoundsUnlimitedContinue
         private static readonly MethodInfo SetNumberOfRoundsMethod = AccessTools.Method(typeof(UIHandler), "SetNumberOfRounds");
         private static readonly MethodInfo DisplayYesNoLoopMethod = AccessTools.Method(typeof(UIHandler), "DisplayYesNoLoop");
         private static readonly MethodInfo GetFirstPlayerInTeamMethod = AccessTools.Method(typeof(PlayerManager), "GetFirstPlayerInTeam");
+        private static readonly FieldInfo PopUpCurrentYesNoField = AccessTools.Field(typeof(PopUpHandler), "currentYesNo");
 
         internal static int ContinueCount;
 
@@ -129,15 +130,6 @@ namespace RoundsUnlimitedContinue
             {
                 SetNumberOfRoundsMethod?.Invoke(UIHandler.instance, new object[] { __instance.roundsToWinGame });
             }
-        }
-
-        [HarmonyPatch(typeof(GM_ArmsRace), "GameOver")]
-        [HarmonyPrefix]
-        private static void GameOverPrefix(GM_ArmsRace __instance)
-        {
-            if (!Plugin.Enabled.Value) return;
-            // Arm waiting flag early before the 2s victory delay so an early remote RPCA_PlayAgain is never missed.
-            WaitingForOtherPlayerField?.SetValue(__instance, true);
         }
 
         [HarmonyPatch(typeof(GM_ArmsRace), "GameOverTransition")]
@@ -205,12 +197,23 @@ namespace RoundsUnlimitedContinue
             UIHandler.instance.StopScreenTextLoop();
             if (PhotonNetwork.OfflineMode && Plugin.OfferRematchOnOfflineDecline.Value && GameOverRematchMethod != null)
             {
-                GameOverRematchMethod.Invoke(gm, new object[] { winningTeamID });
+                // Defer by 1 frame so PopUpHandler.DonePicking() finishes clearing isPicking/playerInputs before StartPicking runs.
+                gm.StartCoroutine(IDeferredGameOverRematch(gm, winningTeamID));
             }
             else
             {
                 DoRestartMethod?.Invoke(gm, null);
             }
+        }
+
+        private static IEnumerator IDeferredGameOverRematch(GM_ArmsRace gm, int winningTeamID)
+        {
+            yield return null;
+            if (UIHandler.instance != null && UIHandler.instance.popUpHandler != null)
+            {
+                PopUpCurrentYesNoField?.SetValue(UIHandler.instance.popUpHandler, PopUpHandler.YesNo.Yes);
+            }
+            GameOverRematchMethod?.Invoke(gm, new object[] { winningTeamID });
         }
 
         private static IEnumerator IDoSyncedContinue(GM_ArmsRace gm, int winningTeamID)
@@ -257,7 +260,13 @@ namespace RoundsUnlimitedContinue
                 $"Continue #{ContinueCount} accepted! roundsToWinGame -> {gm.roundsToWinGame} (score {gm.p1Rounds}-{gm.p2Rounds}, cards preserved).");
 
             SetNumberOfRoundsMethod?.Invoke(UIHandler.instance, new object[] { gm.roundsToWinGame });
-            UIHandler.instance.ShowRoundCounterSmall(gm.p1Rounds, gm.p2Rounds, gm.p1Points, gm.p2Points);
+            UIHandler.instance.ShowRoundCounterSmall(gm.p1Rounds, gm.p2Rounds, 0, 0);
+
+            // Disable player simulation before RoundOver -> RoundTransition hides/teleports players during card pick.
+            if (PlayerManager.instance != null)
+            {
+                PlayerManager.instance.SetPlayersSimulated(false);
+            }
 
             int winTeam = CurrentWinningTeamField != null ? (int)CurrentWinningTeamField.GetValue(gm) : winningTeamID;
             int loseTeam = PlayerManager.instance.GetOtherTeam(winTeam);
@@ -271,6 +280,7 @@ namespace RoundsUnlimitedContinue
     internal static class RoundCounterPatches
     {
         private static readonly FieldInfo RoundsNeededField = AccessTools.Field(typeof(RoundCounter), "roundsNeeded");
+        private static readonly Dictionary<int, float> OriginalLayoutSpacing = new Dictionary<int, float>();
 
         private static List<Transform> GetActivePips(Transform parent)
         {
@@ -344,11 +354,18 @@ namespace RoundsUnlimitedContinue
         {
             if (parent == null) return;
             HorizontalLayoutGroup layout = parent.GetComponent<HorizontalLayoutGroup>();
-            if (layout != null && visibleCount > 5)
+            if (layout == null) return;
+
+            int id = layout.GetInstanceID();
+            if (!OriginalLayoutSpacing.TryGetValue(id, out float origSpacing))
             {
-                // Keep pips compact when rounds exceed 5 so they stay neatly inside the HUD bar.
-                layout.spacing = Mathf.Clamp(10f * (5f / visibleCount), 2f, 10f);
+                origSpacing = layout.spacing;
+                OriginalLayoutSpacing[id] = origSpacing;
             }
+
+            layout.spacing = visibleCount > 5
+                ? Mathf.Clamp(origSpacing * (5f / visibleCount), 2f, origSpacing)
+                : origSpacing;
         }
 
         [HarmonyPatch(typeof(RoundCounter), "ReDraw")]
@@ -410,9 +427,9 @@ namespace RoundsUnlimitedContinue
             }
 
             int maxPips = Mathf.Clamp(Plugin.MaxVisibleRoundPips.Value, 5, 25);
-            int maxScore = Mathf.Max(__instance.p1Rounds, __instance.p2Rounds);
-            int blockOffset = maxScore > maxPips ? ((maxScore - 1) / maxPips) * maxPips : 0;
-            int idx = Mathf.Clamp(rawRounds - blockOffset - 1, 0, pips.Count - 1);
+            // PointVisualizer calls GetPointPos BEFORE roundCounterSmall.UpdateRounds on normal rounds
+            // (so rawRounds is 0-indexed: 0 for round 1, 1 for round 2, etc., matching vanilla RoundCounter.cs:139).
+            int idx = Mathf.Clamp(rawRounds % maxPips, 0, pips.Count - 1);
             __result = pips[idx].position;
             return false;
         }
@@ -421,6 +438,18 @@ namespace RoundsUnlimitedContinue
     internal static class CardBarPatches
     {
         private static readonly FieldInfo CardsField = AccessTools.Field(typeof(CardBar), "m_cards");
+        private static readonly Dictionary<int, float> OriginalCardSpacing = new Dictionary<int, float>();
+
+        [HarmonyPatch(typeof(CardBar), "ClearBar")]
+        [HarmonyPostfix]
+        private static void ClearBarPostfix(CardBar __instance)
+        {
+            HorizontalLayoutGroup layout = __instance.GetComponentInChildren<HorizontalLayoutGroup>();
+            if (layout != null && OriginalCardSpacing.TryGetValue(layout.GetInstanceID(), out float orig))
+            {
+                layout.spacing = orig;
+            }
+        }
 
         [HarmonyPatch(typeof(CardBar), "AddCard")]
         [HarmonyPostfix]
@@ -444,9 +473,15 @@ namespace RoundsUnlimitedContinue
             }
 
             HorizontalLayoutGroup layout = __instance.GetComponentInChildren<HorizontalLayoutGroup>();
-            if (layout != null && cards.Count > threshold)
+            if (layout != null)
             {
-                layout.spacing = Mathf.Clamp(6f * scale, 1f, 6f);
+                int id = layout.GetInstanceID();
+                if (!OriginalCardSpacing.TryGetValue(id, out float orig))
+                {
+                    orig = layout.spacing;
+                    OriginalCardSpacing[id] = orig;
+                }
+                layout.spacing = cards.Count > threshold ? Mathf.Clamp(orig * scale, 1f, orig) : orig;
             }
         }
     }

@@ -43,14 +43,14 @@ function Find-SteamRoundsPath {
         }
 
         $vdf = Join-Path $norm "steamapps\libraryfolders.vdf"
-        if (Test-Path $vdf) {
+        if (Test-Path -LiteralPath $vdf) {
             try {
-                $content = Get-Content -Path $vdf -Raw -ErrorAction Stop
-                $matches = [regex]::Matches($content, '"path"\s+"([^"]+)"')
-                foreach ($m in $matches) {
+                $content = Get-Content -LiteralPath $vdf -Raw -ErrorAction Stop
+                $libMatches = [regex]::Matches($content, '"path"\s+"([^"]+)"')
+                foreach ($m in $libMatches) {
                     $libPath = ($m.Groups[1].Value) -replace '\\\\', '\'
                     $roundsDir = Join-Path $libPath "steamapps\common\ROUNDS"
-                    if (Test-Path (Join-Path $roundsDir "ROUNDS.exe")) {
+                    if (Test-Path -LiteralPath (Join-Path $roundsDir "ROUNDS.exe")) {
                         $candidates.Add($roundsDir)
                     }
                 }
@@ -75,9 +75,28 @@ function Get-InstallState([string]$GameDir) {
     return "Vanilla"
 }
 
+# Read defaults from bundled config if present
+$defaultInitial = 5
+$defaultExtra = 5
+$defaultOfferRematch = "true"
+$defaultSyncTimeout = 20
+$defaultMaxPips = 15
+$defaultCardBarThreshold = 8
+if (Test-Path -LiteralPath $DefaultCfg) {
+    try {
+        $rawCfg = Get-Content -LiteralPath $DefaultCfg -Raw
+        if ($rawCfg -match 'InitialRoundsToWin\s*=\s*(\d+)') { $defaultInitial = [int]$Matches[1] }
+        if ($rawCfg -match 'ExtraRoundsPerContinue\s*=\s*(\d+)') { $defaultExtra = [int]$Matches[1] }
+        if ($rawCfg -match 'OfferRematchOnOfflineDecline\s*=\s*(true|false)') { $defaultOfferRematch = $Matches[1].ToLower() }
+        if ($rawCfg -match 'OnlineSyncTimeoutSeconds\s*=\s*(\d+)') { $defaultSyncTimeout = [int]$Matches[1] }
+        if ($rawCfg -match 'MaxVisibleRoundPips\s*=\s*(\d+)') { $defaultMaxPips = [int]$Matches[1] }
+        if ($rawCfg -match 'CompactCardBarThreshold\s*=\s*(\d+)') { $defaultCardBarThreshold = [int]$Matches[1] }
+    } catch {}
+}
+
 function Write-ModConfig([string]$GameDir, [int]$InitialRounds, [int]$ExtraRounds) {
     $cfgDir = Join-Path $GameDir "BepInEx\config"
-    if (-not (Test-Path $cfgDir)) {
+    if (-not (Test-Path -LiteralPath $cfgDir)) {
         New-Item -ItemType Directory -Path $cfgDir -Force | Out-Null
     }
     $cfgPath = Join-Path $cfgDir "com.keatonlyons.rounds.unlimitedcontinue.cfg"
@@ -87,25 +106,15 @@ function Write-ModConfig([string]$GameDir, [int]$InitialRounds, [int]$ExtraRound
 Enabled = true
 InitialRoundsToWin = $InitialRounds
 ExtraRoundsPerContinue = $ExtraRounds
-OfferRematchOnOfflineDecline = true
-OnlineSyncTimeoutSeconds = 20
+OfferRematchOnOfflineDecline = $defaultOfferRematch
+OnlineSyncTimeoutSeconds = $defaultSyncTimeout
 
 [UI]
-MaxVisibleRoundPips = 15
-CompactCardBarThreshold = 8
+MaxVisibleRoundPips = $defaultMaxPips
+CompactCardBarThreshold = $defaultCardBarThreshold
 "@
-    Set-Content -Path $cfgPath -Value $cfgText -Encoding UTF8
-}
-
-# Read defaults from bundled config if present
-$defaultInitial = 5
-$defaultExtra = 5
-if (Test-Path $DefaultCfg) {
-    try {
-        $rawCfg = Get-Content -Path $DefaultCfg -Raw
-        if ($rawCfg -match 'InitialRoundsToWin\s*=\s*(\d+)') { $defaultInitial = [int]$Matches[1] }
-        if ($rawCfg -match 'ExtraRoundsPerContinue\s*=\s*(\d+)') { $defaultExtra = [int]$Matches[1] }
-    } catch {}
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText($cfgPath, $cfgText, $utf8NoBom)
 }
 
 # Build clean WinForms window
@@ -300,7 +309,7 @@ $btnInstall.Add_Click({
 
         $pluginsDir = Join-Path $dir "BepInEx\plugins"
         New-Item -ItemType Directory -Path $pluginsDir -Force | Out-Null
-        Copy-Item -Path $ModDll -Destination (Join-Path $pluginsDir "RoundsUnlimitedContinue.dll") -Force
+        Copy-Item -LiteralPath $ModDll -Destination (Join-Path $pluginsDir "RoundsUnlimitedContinue.dll") -Force
 
         Write-ModConfig $dir ([int]$numInit.Value) ([int]$numExtra.Value)
         Append-Log "Installed RoundsUnlimitedContinue.dll (Initial=$($numInit.Value), +$($numExtra.Value)/continue)."
@@ -318,10 +327,10 @@ $btnUninstall.Add_Click({
     try {
         foreach ($rel in @("winhttp.dll", "doorstop_config.ini", ".doorstop_version", "changelog.txt")) {
             $p = Join-Path $dir $rel
-            if (Test-Path $p) { Remove-Item -Path $p -Force }
+            if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force }
         }
         $bepDir = Join-Path $dir "BepInEx"
-        if (Test-Path $bepDir) { Remove-Item -Path $bepDir -Recurse -Force }
+        if (Test-Path -LiteralPath $bepDir) { Remove-Item -LiteralPath $bepDir -Recurse -Force }
         Append-Log "Removed BepInEx and mod files. Vanilla ROUNDS restored."
         Refresh-Status
     } catch {

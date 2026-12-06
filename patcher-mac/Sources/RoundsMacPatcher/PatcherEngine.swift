@@ -226,8 +226,13 @@ final class PatcherEngine {
             // 5. Write BepInEx mod config files
             try writeConfigFiles(gameDir: gameDir)
 
-            // 6. Strip quarantine attributes & ensure executable permissions
-            _ = try? runProcess("/usr/bin/xattr", arguments: ["-cr", gameDir.appendingPathComponent("libdoorstop.dylib").path, runScriptURL.path])
+            // 6. Strip quarantine attributes on Doorstop, launcher script, and extracted BepInEx folder
+            _ = try? runProcess("/usr/bin/xattr", arguments: [
+                "-cr",
+                gameDir.appendingPathComponent("libdoorstop.dylib").path,
+                runScriptURL.path,
+                gameDir.appendingPathComponent("BepInEx").path
+            ])
             try runProcess("/bin/chmod", arguments: ["+x", runScriptURL.path])
 
             // 7. Restore vanilla Assembly-CSharp.dll if a leftover .vanilla_backup exists from an earlier mod attempt
@@ -311,17 +316,17 @@ final class PatcherEngine {
             text = text.replacingOccurrences(of: "# UNITY_USE_METAL_DISPLAY_LINK disabled by user", with: desired)
         }
 
-        // Set executable_name="ROUNDS.app"
+        // Set top-level executable_name="ROUNDS.app" (anchored to column 0 so line 104 `    executable_name="$1"` is untouched!)
         text = text.replacingOccurrences(
-            of: #"executable_name="[^"]*""#,
+            of: #"(?m)^executable_name="[^"]*""#,
             with: "executable_name=\"\(appName)\"",
             options: .regularExpression
         )
 
-        // Set architecture preference (native arm64 default, or Rosetta x86_64 if requested)
+        // Set top-level architecture preference (native arm64 default, or Rosetta x86_64 if requested)
         let archPref = settings.forceRosettaX64 ? "x86_64" : "arm64,x86_64"
         text = text.replacingOccurrences(
-            of: #"archpreference="[^"]*""#,
+            of: #"(?m)^archpreference="[^"]*""#,
             with: "archpreference=\"\(archPref)\"",
             options: .regularExpression
         )
@@ -412,6 +417,9 @@ final class PatcherEngine {
         if !fm.fileExists(atPath: pluginsDir.path) {
             patchGame()
         }
+        guard fm.fileExists(atPath: pluginsDir.path) else {
+            return
+        }
 
         let tempDir = fm.temporaryDirectory.appendingPathComponent("rounds-mod-\(UUID().uuidString)")
         do {
@@ -462,7 +470,7 @@ final class PatcherEngine {
                 try replaceFile(from: manifestURL, to: destFolder.appendingPathComponent("manifest.json"))
             }
 
-            // Copy plugins subtree or DLLs + companion assets
+            // Copy plugins subtree or flat-zip DLLs + companion assets (e.g., AssetBundles)
             let pluginSubdirs = [
                 tempDir.appendingPathComponent("BepInEx/plugins"),
                 tempDir.appendingPathComponent("plugins")
@@ -470,11 +478,14 @@ final class PatcherEngine {
             if let srcPlugins = pluginSubdirs.first(where: { fm.fileExists(atPath: $0.path) }) {
                 let contents = try fm.contentsOfDirectory(at: srcPlugins, includingPropertiesForKeys: nil)
                 for item in contents {
-                    try fm.copyItem(at: item, to: destFolder.appendingPathComponent(item.lastPathComponent))
+                    try replaceFile(from: item, to: destFolder.appendingPathComponent(item.lastPathComponent))
                 }
             } else {
-                for dll in foundDlls {
-                    try replaceFile(from: dll, to: destFolder.appendingPathComponent(dll.lastPathComponent))
+                let skipTop = Set(["manifest.json", "readme.md", "icon.png", "changelog.md", "license", "license.txt", "winhttp.dll", "doorstop_config.ini"])
+                let contents = try fm.contentsOfDirectory(at: tempDir, includingPropertiesForKeys: nil)
+                for item in contents {
+                    if skipTop.contains(item.lastPathComponent.lowercased()) { continue }
+                    try replaceFile(from: item, to: destFolder.appendingPathComponent(item.lastPathComponent))
                 }
             }
 
@@ -622,10 +633,10 @@ final class PatcherEngine {
                 let cfgURL = stage.appendingPathComponent("RoundsUnlimited-Windows-Installer/payload/com.keatonlyons.rounds.unlimitedcontinue.cfg")
                 let cfg = """
                 [Continue]
-                Enabled = true
+                Enabled = \(settings.continueEnabled ? "true" : "false")
                 InitialRoundsToWin = \(settings.initialRoundsToWin)
                 ExtraRoundsPerContinue = \(settings.extraRoundsPerContinue)
-                OfferRematchOnOfflineDecline = true
+                OfferRematchOnOfflineDecline = \(settings.offerRematchOnOfflineDecline ? "true" : "false")
                 OnlineSyncTimeoutSeconds = \(settings.onlineSyncTimeoutSeconds)
 
                 [UI]
@@ -744,8 +755,9 @@ final class PatcherEngine {
         proc.standardOutput = pipe
         proc.standardError = pipe
         try proc.run()
-        proc.waitUntilExit()
+        // Read stdout/stderr BEFORE waitUntilExit to avoid 64KB pipe deadlock!
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        proc.waitUntilExit()
         let out = String(data: data, encoding: .utf8) ?? ""
         if proc.terminationStatus != 0 {
             throw NSError(domain: "RoundsMacPatcher", code: Int(proc.terminationStatus), userInfo: [
