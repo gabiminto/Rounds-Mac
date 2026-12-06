@@ -23,7 +23,7 @@ namespace RoundsUnlimitedContinue
     {
         public const string PluginGuid = "com.roundsmac.rounds.unlimitedcontinue";
         public const string PluginName = "ROUNDS Unlimited Continue";
-        public const string PluginVersion = "1.1.0";
+        public const string PluginVersion = "1.1.1";
 
         internal static ManualLogSource Log;
         private Harmony _harmony;
@@ -36,6 +36,7 @@ namespace RoundsUnlimitedContinue
         internal static ConfigEntry<int> MaxVisibleRoundPips;
         internal static ConfigEntry<int> CompactCardBarThreshold;
         internal static ConfigEntry<bool> FixClientLevelPhaseThrough;
+        internal static ConfigEntry<bool> FixMovingPlatformHitboxes;
 
         private void Awake()
         {
@@ -92,13 +93,26 @@ namespace RoundsUnlimitedContinue
                 true,
                 "Hold players until all MapTransition floor/wall colliders finish entering and sync Physics2D transforms, preventing connecting clients from phasing through newly loaded levels.");
 
+            FixMovingPlatformHitboxes = Config.Bind(
+                "Stability",
+                "FixMovingPlatformHitboxes",
+                true,
+                "Keep Physics2D.autoSyncTransforms enabled for Update-driven platforms, activate late/stalled PhotonMapObject hitboxes, and resolve deep-overlap moving platform collisions.");
+
+            if (FixMovingPlatformHitboxes.Value)
+            {
+                Physics2D.autoSyncTransforms = true;
+            }
+
             _harmony = new Harmony(PluginGuid);
             _harmony.PatchAll(typeof(GmArmsRacePatches));
             _harmony.PatchAll(typeof(RoundCounterPatches));
             _harmony.PatchAll(typeof(CardBarPatches));
             _harmony.PatchAll(typeof(UiVersionBadgePatches));
             _harmony.PatchAll(typeof(LevelSpawnCollisionFixPatches));
+            _harmony.PatchAll(typeof(MovingPlatformHitboxPatches));
             SceneManager.sceneLoaded += UiVersionBadgePatches.OnSceneLoaded;
+            SceneManager.sceneLoaded += MovingPlatformHitboxPatches.OnSceneLoaded;
             PhotonSync.EnsureSubscribed();
 
             Log.LogInfo($"{PluginName} v{PluginVersion} loaded (Host defaults: Initial={InitialRoundsToWin.Value}, +{ExtraRoundsPerContinue.Value}/continue).");
@@ -861,7 +875,6 @@ namespace RoundsUnlimitedContinue
         private static readonly FieldInfo PvKinematicField = AccessTools.Field(typeof(PlayerVelocity), "isKinematic");
         private static readonly FieldInfo PvVelocityField = AccessTools.Field(typeof(PlayerVelocity), "velocity");
         private static readonly FieldInfo SyncPackagesField = AccessTools.Field(typeof(SyncPlayerMovement), "syncPackages");
-        private static readonly FieldInfo MapLevelIdField = AccessTools.Field(typeof(Map), "levelID");
 
         private static int _activeEnterPieces;
         private static float _enterTransitionStartTime;
@@ -869,17 +882,6 @@ namespace RoundsUnlimitedContinue
 
         internal static bool IsMapStillEntering =>
             _activeEnterPieces > 0 && (Time.unscaledTime - _enterTransitionStartTime) < 2.5f;
-
-        [HarmonyPatch(typeof(MapManager), "OnLevelFinishedLoading")]
-        [HarmonyPostfix]
-        private static void FixLoadedMapLevelIdPostfix(MapManager __instance)
-        {
-            if (!Plugin.FixClientLevelPhaseThrough.Value) return;
-            if (__instance.currentMap != null && __instance.currentMap.Map != null)
-            {
-                MapLevelIdField?.SetValue(__instance.currentMap.Map, __instance.currentLevelID);
-            }
-        }
 
         [HarmonyPatch(typeof(MapTransition), "Enter")]
         [HarmonyPrefix]
@@ -1048,6 +1050,184 @@ namespace RoundsUnlimitedContinue
             if (sync != null && SyncPackagesField.GetValue(sync) is IList list)
             {
                 list.Clear();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Fixes interactive & moving platform hitboxes (`PhotonMapObject`, `MoveSequence`, `CodeAnimation`, `NetworkPhysicsObject`):
+    /// 1. Keeps `Physics2D.autoSyncTransforms = true` (Unity 2019 behavior) so platforms moving `transform.position` in `Update()`
+    ///    always move their `Collider2D` hitboxes in Physics2D before `PlayerCollision.FixedUpdate()` runs.
+    /// 2. Ensures `Map.LoadedForAll()` recovers if `RPCA_ReportMapLoaded` raced, so `PhotonMapObject` platforms never stay stuck
+    ///    as un-simulated (`Rigidbody2D.simulated = false`) ghost placeholders.
+    /// 3. Activates any network-spawned `PhotonMapObject` that arrives after `Map.hasCalledReady` already fired.
+    /// 4. Resolves deep-overlap collisions when a moving platform sweeps across a player's center (where vanilla `CircleCastAll`
+    ///    returns `hit.point == playerPos`, producing `(0, 0)` normal and zero push-out).
+    /// </summary>
+    internal static class MovingPlatformHitboxPatches
+    {
+        private static readonly FieldInfo MapLevelIdField = AccessTools.Field(typeof(Map), "levelID");
+        private static readonly FieldInfo MapHasCalledReadyField = AccessTools.Field(typeof(Map), "hasCalledReady");
+        private static readonly FieldInfo OtherLoadedLevelField = AccessTools.Field(typeof(MapManager), "otherPlayersMostRecentlyLoadedLevel");
+
+        private static readonly FieldInfo PmoMapField = AccessTools.Field(typeof(PhotonMapObject), "map");
+        private static readonly FieldInfo PmoPhotonSpawnedField = AccessTools.Field(typeof(PhotonMapObject), "photonSpawned");
+        private static readonly MethodInfo PmoGoMethod = AccessTools.Method(typeof(PhotonMapObject), "Go");
+
+        private static readonly FieldInfo PcCirColField = AccessTools.Field(typeof(PlayerCollision), "cirCol");
+        private static readonly FieldInfo PcVelField = AccessTools.Field(typeof(PlayerCollision), "vel");
+        private static readonly FieldInfo PcDataField = AccessTools.Field(typeof(PlayerCollision), "data");
+        private static readonly FieldInfo PvSimulatedField = AccessTools.Field(typeof(PlayerVelocity), "simulated");
+        private static readonly FieldInfo PvKinematicField = AccessTools.Field(typeof(PlayerVelocity), "isKinematic");
+        private static readonly FieldInfo PvVelocityField = AccessTools.Field(typeof(PlayerVelocity), "velocity");
+
+        private static readonly Dictionary<int, float> EnteredTimestamps = new Dictionary<int, float>();
+        private static readonly Collider2D[] OverlapBuffer = new Collider2D[16];
+
+        internal static void OnSceneLoaded(Scene scene, LoadSceneMode mode)
+        {
+            if (Plugin.FixMovingPlatformHitboxes.Value)
+            {
+                Physics2D.autoSyncTransforms = true;
+            }
+        }
+
+        [HarmonyPatch(typeof(Map), "Update")]
+        [HarmonyPrefix]
+        private static void MapUpdatePrefix(Map __instance)
+        {
+            if (!Plugin.FixMovingPlatformHitboxes.Value || PhotonNetwork.OfflineMode || MapManager.instance == null)
+            {
+                return;
+            }
+
+            if (!__instance.hasEntered) return;
+
+            bool alreadyReady = MapHasCalledReadyField != null && (bool)MapHasCalledReadyField.GetValue(__instance);
+            if (alreadyReady)
+            {
+                EnteredTimestamps.Remove(__instance.GetInstanceID());
+                return;
+            }
+
+            int mapLevelId = MapLevelIdField != null ? (int)MapLevelIdField.GetValue(__instance) : -1;
+            int otherLoaded = OtherLoadedLevelField != null ? (int)OtherLoadedLevelField.GetValue(MapManager.instance) : -1;
+            if (otherLoaded == mapLevelId)
+            {
+                EnteredTimestamps.Remove(__instance.GetInstanceID());
+                return;
+            }
+
+            int id = __instance.GetInstanceID();
+            if (!EnteredTimestamps.TryGetValue(id, out float enteredAt))
+            {
+                EnteredTimestamps[id] = Time.unscaledTime;
+                return;
+            }
+
+            // If RPCA_ReportMapLoaded raced or mismatched for >1.25s after map entry, unblock LoadedForAll()
+            // so PhotonMapObject platforms spawn and turn on Rigidbody2D.simulated = true!
+            if (Time.unscaledTime - enteredAt > 1.25f)
+            {
+                OtherLoadedLevelField?.SetValue(MapManager.instance, mapLevelId);
+                EnteredTimestamps.Remove(id);
+                Plugin.Log?.LogInfo($"[PlatformFix] Reconciled Map.LoadedForAll() for levelID={mapLevelId} so interactive platforms activate.");
+            }
+        }
+
+        [HarmonyPatch(typeof(PhotonMapObject), "Start")]
+        [HarmonyPostfix]
+        private static void PhotonMapObjectStartPostfix(PhotonMapObject __instance)
+        {
+            if (!Plugin.FixMovingPlatformHitboxes.Value || __instance == null) return;
+
+            bool isPhotonSpawned = PmoPhotonSpawnedField != null && (bool)PmoPhotonSpawnedField.GetValue(__instance);
+            if (!isPhotonSpawned) return;
+
+            Map map = PmoMapField?.GetValue(__instance) as Map;
+            if (map == null) return;
+
+            bool mapAlreadyReady = MapHasCalledReadyField != null && (bool)MapHasCalledReadyField.GetValue(map);
+            if (mapAlreadyReady)
+            {
+                // Map.StartMatch() already fired before this network platform arrived; invoke Go() immediately so rig.simulated = true!
+                PmoGoMethod?.Invoke(__instance, null);
+                Plugin.Log?.LogInfo($"[PlatformFix] Activated late-arriving PhotonMapObject '{__instance.name}'.");
+            }
+        }
+
+        [HarmonyPatch(typeof(PlayerCollision), "FixedUpdate")]
+        [HarmonyPostfix]
+        private static void PlayerCollisionFixedUpdatePostfix(PlayerCollision __instance)
+        {
+            if (!Plugin.FixMovingPlatformHitboxes.Value || __instance == null) return;
+
+            var cirCol = PcCirColField?.GetValue(__instance) as CircleCollider2D;
+            var vel = PcVelField?.GetValue(__instance) as PlayerVelocity;
+            if (cirCol == null || vel == null) return;
+
+            bool simulated = PvSimulatedField == null || (bool)PvSimulatedField.GetValue(vel);
+            bool isKinematic = PvKinematicField != null && (bool)PvKinematicField.GetValue(vel);
+            if (!simulated && isKinematic) return;
+
+            Vector2 pos = __instance.transform.position;
+            float radius = cirCol.radius * Mathf.Abs(__instance.transform.localScale.x);
+            int count = Physics2D.OverlapCircleNonAlloc(pos, radius, OverlapBuffer, __instance.mask);
+
+            for (int i = 0; i < count; i++)
+            {
+                Collider2D hitCol = OverlapBuffer[i];
+                if (hitCol == null || hitCol.isTrigger || hitCol.transform.root == __instance.transform.root)
+                {
+                    continue;
+                }
+
+                // Vanilla CircleCastAll(pos, r, 0, 0) fails ONLY when pos is already inside hitCol (yielding point == pos -> zero normal).
+                if (!hitCol.OverlapPoint(pos))
+                {
+                    continue;
+                }
+
+                ColliderDistance2D dist = Physics2D.Distance(cirCol, hitCol);
+                if (!dist.isValid || !dist.isOverlapped)
+                {
+                    continue;
+                }
+
+                // pointB - pointA is the exact minimum translation vector separating cirCol out of hitCol.
+                Vector2 separation = dist.pointB - dist.pointA;
+                float sepMag = separation.magnitude;
+                if (sepMag <= 0.0001f)
+                {
+                    continue;
+                }
+
+                Vector2 pushDir = separation / sepMag;
+                float clampedDepth = Mathf.Clamp(sepMag, 0f, 4f);
+                vel.transform.position += (Vector3)(pushDir * clampedDepth);
+
+                if (PcDataField?.GetValue(__instance) is CharacterData data)
+                {
+                    NetworkPhysicsObject netObj = hitCol.GetComponent<NetworkPhysicsObject>();
+                    if (netObj != null)
+                    {
+                        netObj.Push(data);
+                    }
+                }
+
+                if (PvVelocityField != null)
+                {
+                    Vector2 curVel = (Vector2)PvVelocityField.GetValue(vel);
+                    float intoSurface = Vector2.Dot(curVel, -pushDir);
+                    if (intoSurface > 0f)
+                    {
+                        curVel += pushDir * intoSurface;
+                    }
+                    curVel += pushDir * clampedDepth * 8f * TimeHandler.timeScale;
+                    PvVelocityField.SetValue(vel, curVel);
+                }
+
+                pos = __instance.transform.position;
             }
         }
     }
