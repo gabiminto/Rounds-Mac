@@ -32,7 +32,7 @@ cat > "$STAGE_DIR/payload/com.keatonlyons.rounds.unlimitedcontinue.cfg" << 'EOF'
 Enabled = true
 InitialRoundsToWin = 5
 ExtraRoundsPerContinue = 5
-OfferRematchOnOfflineDecline = true
+OfferRematchOnDecline = true
 OnlineSyncTimeoutSeconds = 20
 
 [UI]

@@ -20,7 +20,7 @@ final class PatcherEngine {
 
     private let fm = FileManager.default
     private let savedAppPathKey = "RoundsMacPatcher.SavedAppPath"
-    private let savedSettingsKey = "RoundsMacPatcher.SettingsV1"
+    private let savedSettingsKey = "RoundsMacPatcher.SettingsV2"
 
     init() {
         loadSavedSettings()
@@ -359,7 +359,7 @@ final class PatcherEngine {
         Enabled = \(settings.continueEnabled ? "true" : "false")
         InitialRoundsToWin = \(settings.initialRoundsToWin)
         ExtraRoundsPerContinue = \(settings.extraRoundsPerContinue)
-        OfferRematchOnOfflineDecline = \(settings.offerRematchOnOfflineDecline ? "true" : "false")
+        OfferRematchOnDecline = \(settings.offerRematchOnDecline ? "true" : "false")
         OnlineSyncTimeoutSeconds = \(settings.onlineSyncTimeoutSeconds)
 
         [UI]
@@ -379,6 +379,7 @@ final class PatcherEngine {
         VSyncMode = \(settings.vSyncMode)
         RenderScale = \(String(format: "%.2f", settings.renderScale))
         GcTimeSliceMs = \(String(format: "%.1f", settings.gcTimeSliceMs))
+        FixMacCursorReset = \(settings.fixMacCursorReset ? "true" : "false")
 
         [Graphics]
         FixMetalLightmapFormat = \(settings.fixMetalLightmapFormat ? "true" : "false")
@@ -651,7 +652,7 @@ final class PatcherEngine {
                 Enabled = \(settings.continueEnabled ? "true" : "false")
                 InitialRoundsToWin = \(settings.initialRoundsToWin)
                 ExtraRoundsPerContinue = \(settings.extraRoundsPerContinue)
-                OfferRematchOnOfflineDecline = \(settings.offerRematchOnOfflineDecline ? "true" : "false")
+                OfferRematchOnDecline = \(settings.offerRematchOnDecline ? "true" : "false")
                 OnlineSyncTimeoutSeconds = \(settings.onlineSyncTimeoutSeconds)
 
                 [UI]

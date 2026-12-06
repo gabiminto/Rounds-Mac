@@ -85,7 +85,7 @@ struct PatchSettings: Codable, Equatable {
     var continueEnabled: Bool = true
     var initialRoundsToWin: Int = 5
     var extraRoundsPerContinue: Int = 5
-    var offerRematchOnOfflineDecline: Bool = true
+    var offerRematchOnDecline: Bool = true
     var onlineSyncTimeoutSeconds: Int = 20
     var maxVisibleRoundPips: Int = 15
     var compactCardBarThreshold: Int = 8
@@ -93,10 +93,11 @@ struct PatchSettings: Codable, Equatable {
     // macOS Performance & Metal Fixes
     var disableMetalDisplayLink: Bool = true
     var forceRosettaX64: Bool = false
-    var targetFPS: Int = 120
+    var targetFPS: Int = 60
     var vSyncMode: Int = 0
     var renderScale: Double = 0.85
     var gcTimeSliceMs: Double = 2.0
+    var fixMacCursorReset: Bool = true
     var fixMetalLightmapFormat: Bool = true
     var lightmapDownscaleMultiplier: Double = 1.5
     var enableSoftShadows: Bool = true

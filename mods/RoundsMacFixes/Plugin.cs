@@ -32,6 +32,7 @@ namespace RoundsMacFixes
         internal static ConfigEntry<int> VSyncMode;
         internal static ConfigEntry<float> RenderScale;
         internal static ConfigEntry<float> GcTimeSliceMs;
+        internal static ConfigEntry<bool> FixMacCursorReset;
 
         // Metal Lighting & Post-Processing
         internal static ConfigEntry<bool> FixMetalLightmapFormat;
@@ -53,6 +54,10 @@ namespace RoundsMacFixes
         internal static ConfigEntry<bool> EnableModShaderFallback;
 
         private float _nextEnforceTime;
+        private Texture2D _dummyCursorTex;
+        private bool _cursorLeftViewport;
+        private bool _cursorRefreshQueued;
+        private float _lastCursorRefreshTime;
 
         private void Awake()
         {
@@ -64,14 +69,14 @@ namespace RoundsMacFixes
             TargetFPS = Config.Bind(
                 "Display",
                 "TargetFPS",
-                120,
-                new ConfigDescription("Frame rate cap to prevent macOS Metal uncapped-FPS input lag and thermal throttling (0 = unlimited).", new AcceptableValueRange<int>(0, 240)));
+                60,
+                new ConfigDescription("Frame rate cap to prevent macOS Metal uncapped-FPS input lag, stutter, and thermal throttling (0 = unlimited).", new AcceptableValueRange<int>(0, 240)));
 
             VSyncMode = Config.Bind(
                 "Display",
                 "VSyncMode",
                 0,
-                new ConfigDescription("VSync override: -1 = leave game setting, 0 = Off (recommended with TargetFPS cap), 1 = Every VBlank.", new AcceptableValueRange<int>(-1, 1)));
+                new ConfigDescription("VSync override: -1 = leave game setting, 0 = Off (recommended on macOS to eliminate VSync stutter), 1 = Every VBlank.", new AcceptableValueRange<int>(-1, 1)));
 
             RenderScale = Config.Bind(
                 "Display",
@@ -84,6 +89,12 @@ namespace RoundsMacFixes
                 "GcTimeSliceMs",
                 2.0f,
                 new ConfigDescription("Incremental Mono GC max time slice in milliseconds to prevent frame hitches.", new AcceptableValueRange<float>(0.5f, 10.0f)));
+
+            FixMacCursorReset = Config.Bind(
+                "Display",
+                "FixMacCursorReset",
+                true,
+                "Restore ROUNDS custom crosshair cursor when mouse returns from off-screen or the macOS top title/traffic-light bar.");
 
             FixMetalLightmapFormat = Config.Bind(
                 "Graphics",
@@ -185,6 +196,20 @@ namespace RoundsMacFixes
         private void Start()
         {
             UiVersionBadgePatches.ApplyToAllExisting();
+            EnsureDummyCursorTexture();
+        }
+
+        private void OnApplicationFocus(bool hasFocus)
+        {
+            if (!FixMacCursorReset.Value) return;
+            if (!hasFocus)
+            {
+                _cursorLeftViewport = true;
+            }
+            else
+            {
+                QueueCursorRestore();
+            }
         }
 
         private void Update()
@@ -194,6 +219,72 @@ namespace RoundsMacFixes
                 _nextEnforceTime = Time.unscaledTime + 2.0f;
                 ApplyDisplayAndGcSettings();
             }
+
+            if (FixMacCursorReset.Value)
+            {
+                CheckMacCursorReentry();
+            }
+        }
+
+        private void EnsureDummyCursorTexture()
+        {
+            if (_dummyCursorTex != null) return;
+            _dummyCursorTex = new Texture2D(4, 4, TextureFormat.RGBA32, false);
+            var clear = new Color32[16];
+            _dummyCursorTex.SetPixels32(clear);
+            _dummyCursorTex.Apply(false, false);
+            _dummyCursorTex.hideFlags = HideFlags.HideAndDontSave;
+        }
+
+        private void CheckMacCursorReentry()
+        {
+            if (!Application.isFocused)
+            {
+                _cursorLeftViewport = true;
+                return;
+            }
+
+            Vector3 mp = Input.mousePosition;
+            float w = Screen.width;
+            float h = Screen.height;
+            // Top ~44px is where macOS fullscreen/windowed traffic-light titlebar & menu bar hijack NSCursor.
+            float topGuard = Mathf.Clamp(h * 0.045f, 36f, 64f);
+            bool outsideOrEdge = mp.x <= 2f || mp.x >= w - 2f || mp.y <= 2f || mp.y >= h - topGuard;
+            bool safelyInside = mp.x > 8f && mp.x < w - 8f && mp.y > 8f && mp.y < h - topGuard - 8f;
+
+            if (outsideOrEdge)
+            {
+                _cursorLeftViewport = true;
+            }
+            else if (_cursorLeftViewport && safelyInside)
+            {
+                _cursorLeftViewport = false;
+                QueueCursorRestore();
+            }
+            else if (safelyInside && (Input.GetMouseButtonDown(0) || Input.GetMouseButtonDown(1)) &&
+                     Time.unscaledTime - _lastCursorRefreshTime > 0.75f)
+            {
+                // Also recover on click inside viewport in case macOS Spaces/notifications reset NSCursor silently.
+                QueueCursorRestore();
+            }
+        }
+
+        private void QueueCursorRestore()
+        {
+            if (_cursorRefreshQueued) return;
+            _cursorRefreshQueued = true;
+            _lastCursorRefreshTime = Time.unscaledTime;
+            StartCoroutine(RestoreDefaultCursorRoutine());
+        }
+
+        private IEnumerator RestoreDefaultCursorRoutine()
+        {
+            EnsureDummyCursorTexture();
+            // Force Unity macOS player's cached NSCursor state to invalidate and re-apply PlayerSettings.defaultCursor.
+            Cursor.SetCursor(_dummyCursorTex, Vector2.zero, CursorMode.Auto);
+            yield return null;
+            Cursor.SetCursor(null, Vector2.zero, CursorMode.Auto);
+            _cursorRefreshQueued = false;
         }
 
         internal static void ApplyDisplayAndGcSettings()

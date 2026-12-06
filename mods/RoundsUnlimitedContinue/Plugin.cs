@@ -5,13 +5,16 @@ using System.Reflection;
 using BepInEx;
 using BepInEx.Configuration;
 using BepInEx.Logging;
+using ExitGames.Client.Photon;
 using HarmonyLib;
 using Photon.Pun;
+using Photon.Realtime;
 using TMPro;
 using UnityEngine;
 using UnityEngine.Localization;
 using UnityEngine.SceneManagement;
 using UnityEngine.UI;
+using PhotonHashtable = ExitGames.Client.Photon.Hashtable;
 
 namespace RoundsUnlimitedContinue
 {
@@ -20,7 +23,7 @@ namespace RoundsUnlimitedContinue
     {
         public const string PluginGuid = "com.keatonlyons.rounds.unlimitedcontinue";
         public const string PluginName = "ROUNDS Unlimited Continue";
-        public const string PluginVersion = "1.0.0";
+        public const string PluginVersion = "1.1.0";
 
         internal static ManualLogSource Log;
         private Harmony _harmony;
@@ -28,7 +31,7 @@ namespace RoundsUnlimitedContinue
         internal static ConfigEntry<bool> Enabled;
         internal static ConfigEntry<int> InitialRoundsToWin;
         internal static ConfigEntry<int> ExtraRoundsPerContinue;
-        internal static ConfigEntry<bool> OfferRematchOnOfflineDecline;
+        internal static ConfigEntry<bool> OfferRematchOnDecline;
         internal static ConfigEntry<float> OnlineSyncTimeoutSeconds;
         internal static ConfigEntry<int> MaxVisibleRoundPips;
         internal static ConfigEntry<int> CompactCardBarThreshold;
@@ -50,25 +53,25 @@ namespace RoundsUnlimitedContinue
                 "Continue",
                 "InitialRoundsToWin",
                 5,
-                new ConfigDescription("Number of rounds required before the first Continue prompt.", new AcceptableValueRange<int>(1, 50)));
+                new ConfigDescription("Host setting: number of rounds required before the first Continue prompt.", new AcceptableValueRange<int>(1, 50)));
 
             ExtraRoundsPerContinue = Config.Bind(
                 "Continue",
                 "ExtraRoundsPerContinue",
                 5,
-                new ConfigDescription("How many additional rounds to add to roundsToWinGame each time Continue is chosen.", new AcceptableValueRange<int>(1, 50)));
+                new ConfigDescription("Host setting: how many additional rounds to add each time Continue is chosen.", new AcceptableValueRange<int>(1, 50)));
 
-            OfferRematchOnOfflineDecline = Config.Bind(
+            OfferRematchOnDecline = Config.Bind(
                 "Continue",
-                "OfferRematchOnOfflineDecline",
+                "OfferRematchOnDecline",
                 true,
-                "In local/offline play, choosing No on Continue falls through to Rematch (fresh cards) instead of returning straight to menu.");
+                "Choosing No on Continue falls through cleanly to the Rematch prompt (fresh cards) in both Online and Local play.");
 
             OnlineSyncTimeoutSeconds = Config.Bind(
                 "Continue",
                 "OnlineSyncTimeoutSeconds",
                 20f,
-                new ConfigDescription("Seconds to wait for the remote player to confirm Continue online before returning to menu.", new AcceptableValueRange<float>(5f, 60f)));
+                new ConfigDescription("Seconds to wait for the remote player to vote on Continue before returning to menu.", new AcceptableValueRange<float>(5f, 60f)));
 
             MaxVisibleRoundPips = Config.Bind(
                 "UI",
@@ -88,13 +91,207 @@ namespace RoundsUnlimitedContinue
             _harmony.PatchAll(typeof(CardBarPatches));
             _harmony.PatchAll(typeof(UiVersionBadgePatches));
             SceneManager.sceneLoaded += UiVersionBadgePatches.OnSceneLoaded;
+            PhotonSync.EnsureSubscribed();
 
-            Log.LogInfo($"{PluginName} v{PluginVersion} loaded (Initial={InitialRoundsToWin.Value}, +{ExtraRoundsPerContinue.Value}/continue).");
+            Log.LogInfo($"{PluginName} v{PluginVersion} loaded (Host defaults: Initial={InitialRoundsToWin.Value}, +{ExtraRoundsPerContinue.Value}/continue).");
         }
 
         private void Start()
         {
             UiVersionBadgePatches.ApplyToAllExisting();
+            PhotonSync.EnsureSubscribed();
+        }
+    }
+
+    /// <summary>
+    /// Host-authoritative round rules and Continue/Rematch vote sync via Photon Room CustomProperties + RaiseEvent.
+    /// Requires zero new PunRPC entries in PhotonServerSettings.
+    /// </summary>
+    internal static class PhotonSync
+    {
+        internal const string PropInitRounds = "RUC_InitRounds";
+        internal const string PropExtraRounds = "RUC_ExtraRounds";
+        internal const string PropRoundsToWin = "RUC_RoundsToWin";
+
+        internal const byte EventSyncRules = 187;
+        internal const byte EventContinueVote = 188;
+
+        internal const int VoteNone = 0;
+        internal const int VoteContinue = 1;
+        internal const int VoteDecline = 2;
+
+        private static bool _subscribed;
+
+        internal static int ActiveInitRounds = 5;
+        internal static int ActiveExtraRounds = 5;
+        internal static int CachedHostRoundsToWin = -1;
+
+        internal static int CurrentVoteEpoch;
+        internal static int RemoteVoteEpoch = -1;
+        internal static int RemoteVote = VoteNone;
+
+        internal static void EnsureSubscribed()
+        {
+            if (_subscribed) return;
+            try
+            {
+                if (PhotonNetwork.NetworkingClient != null)
+                {
+                    PhotonNetwork.NetworkingClient.EventReceived += OnEventReceived;
+                    _subscribed = true;
+                }
+            }
+            catch (Exception ex)
+            {
+                Plugin.Log?.LogWarning($"Could not subscribe to Photon EventReceived yet: {ex.Message}");
+            }
+        }
+
+        internal static void ResetMatchVoteState()
+        {
+            CurrentVoteEpoch = 0;
+            RemoteVoteEpoch = -1;
+            RemoteVote = VoteNone;
+            CachedHostRoundsToWin = -1;
+        }
+
+        internal static void PublishHostRules(GM_ArmsRace gm)
+        {
+            EnsureSubscribed();
+            ActiveInitRounds = Mathf.Clamp(Plugin.InitialRoundsToWin.Value, 1, 50);
+            ActiveExtraRounds = Mathf.Clamp(Plugin.ExtraRoundsPerContinue.Value, 1, 50);
+            int targetRounds = gm != null ? Mathf.Max(1, gm.roundsToWinGame) : ActiveInitRounds;
+            CachedHostRoundsToWin = targetRounds;
+
+            if (PhotonNetwork.OfflineMode || !PhotonNetwork.IsMasterClient || PhotonNetwork.CurrentRoom == null)
+            {
+                return;
+            }
+
+            try
+            {
+                var props = new PhotonHashtable
+                {
+                    { PropInitRounds, ActiveInitRounds },
+                    { PropExtraRounds, ActiveExtraRounds },
+                    { PropRoundsToWin, targetRounds }
+                };
+                PhotonNetwork.CurrentRoom.SetCustomProperties(props);
+
+                var opts = new RaiseEventOptions { Receivers = ReceiverGroup.Others };
+                PhotonNetwork.RaiseEvent(
+                    EventSyncRules,
+                    new int[] { ActiveInitRounds, ActiveExtraRounds, targetRounds },
+                    opts,
+                    SendOptions.SendReliable);
+
+                Plugin.Log?.LogInfo($"[HostSync] Published host rules: Initial={ActiveInitRounds}, +{ActiveExtraRounds}/continue, Target={targetRounds}");
+            }
+            catch (Exception ex)
+            {
+                Plugin.Log?.LogWarning($"[HostSync] Failed publishing host rules: {ex.Message}");
+            }
+        }
+
+        internal static void SyncRulesFromHost(GM_ArmsRace gm)
+        {
+            EnsureSubscribed();
+            if (PhotonNetwork.OfflineMode || PhotonNetwork.IsMasterClient)
+            {
+                ActiveInitRounds = Mathf.Clamp(Plugin.InitialRoundsToWin.Value, 1, 50);
+                ActiveExtraRounds = Mathf.Clamp(Plugin.ExtraRoundsPerContinue.Value, 1, 50);
+                return;
+            }
+
+            int hostInit = ActiveInitRounds;
+            int hostExtra = ActiveExtraRounds;
+            int hostTarget = CachedHostRoundsToWin;
+            bool foundRoomProps = false;
+
+            if (PhotonNetwork.CurrentRoom != null && PhotonNetwork.CurrentRoom.CustomProperties != null)
+            {
+                PhotonHashtable props = PhotonNetwork.CurrentRoom.CustomProperties;
+                if (props.TryGetValue(PropInitRounds, out object initObj) && initObj is int i)
+                {
+                    hostInit = Mathf.Clamp(i, 1, 50);
+                    foundRoomProps = true;
+                }
+                if (props.TryGetValue(PropExtraRounds, out object extraObj) && extraObj is int e)
+                {
+                    hostExtra = Mathf.Clamp(e, 1, 50);
+                    foundRoomProps = true;
+                }
+                if (props.TryGetValue(PropRoundsToWin, out object targetObj) && targetObj is int t)
+                {
+                    hostTarget = Mathf.Max(1, t);
+                    foundRoomProps = true;
+                }
+            }
+
+            ActiveInitRounds = hostInit;
+            ActiveExtraRounds = hostExtra;
+
+            if (gm != null && hostTarget > 0 && gm.roundsToWinGame != hostTarget)
+            {
+                Plugin.Log?.LogInfo($"[HostSync] Synced client roundsToWinGame {gm.roundsToWinGame} -> {hostTarget} (Host Initial={ActiveInitRounds}, +{ActiveExtraRounds}/continue, fromProps={foundRoomProps}).");
+                gm.roundsToWinGame = hostTarget;
+                if (UIHandler.instance != null)
+                {
+                    GmArmsRacePatches.InvokeSetNumberOfRounds(gm.roundsToWinGame);
+                }
+            }
+        }
+
+        internal static void SendContinueVote(int epoch, int vote)
+        {
+            EnsureSubscribed();
+            if (PhotonNetwork.OfflineMode) return;
+            try
+            {
+                var opts = new RaiseEventOptions { Receivers = ReceiverGroup.Others };
+                PhotonNetwork.RaiseEvent(EventContinueVote, new int[] { epoch, vote }, opts, SendOptions.SendReliable);
+            }
+            catch (Exception ex)
+            {
+                Plugin.Log?.LogWarning($"[VoteSync] Failed sending vote: {ex.Message}");
+            }
+        }
+
+        private static void OnEventReceived(EventData eventData)
+        {
+            if (eventData == null) return;
+
+            if (eventData.Code == EventSyncRules && eventData.CustomData is int[] rules && rules.Length >= 3)
+            {
+                if (!PhotonNetwork.IsMasterClient)
+                {
+                    ActiveInitRounds = Mathf.Clamp(rules[0], 1, 50);
+                    ActiveExtraRounds = Mathf.Clamp(rules[1], 1, 50);
+                    CachedHostRoundsToWin = Mathf.Max(1, rules[2]);
+
+                    if (GM_ArmsRace.instance != null && GM_ArmsRace.instance.roundsToWinGame != CachedHostRoundsToWin)
+                    {
+                        GM_ArmsRace.instance.roundsToWinGame = CachedHostRoundsToWin;
+                        if (UIHandler.instance != null)
+                        {
+                            GmArmsRacePatches.InvokeSetNumberOfRounds(GM_ArmsRace.instance.roundsToWinGame);
+                        }
+                    }
+
+                    Plugin.Log?.LogInfo($"[HostSync] Received host rules event: Initial={ActiveInitRounds}, +{ActiveExtraRounds}/continue, Target={CachedHostRoundsToWin}");
+                }
+            }
+            else if (eventData.Code == EventContinueVote && eventData.CustomData is int[] voteData && voteData.Length >= 2)
+            {
+                int epoch = voteData[0];
+                int vote = voteData[1];
+                if (epoch >= RemoteVoteEpoch)
+                {
+                    RemoteVoteEpoch = epoch;
+                    RemoteVote = vote;
+                    Plugin.Log?.LogInfo($"[VoteSync] Received remote Continue vote: epoch={epoch}, vote={(vote == VoteContinue ? "YES" : "NO")}");
+                }
+            }
         }
     }
 
@@ -115,15 +312,65 @@ namespace RoundsUnlimitedContinue
         private static readonly FieldInfo PopUpCurrentYesNoField = AccessTools.Field(typeof(PopUpHandler), "currentYesNo");
 
         internal static int ContinueCount;
+        private static bool _awaitingContinueVote;
+
+        internal static void InvokeSetNumberOfRounds(int rounds)
+        {
+            if (UIHandler.instance != null)
+            {
+                SetNumberOfRoundsMethod?.Invoke(UIHandler.instance, new object[] { rounds });
+            }
+        }
 
         [HarmonyPatch(typeof(GM_ArmsRace), "OnEnable")]
         [HarmonyPrefix]
         private static void OnEnablePrefix(GM_ArmsRace __instance)
         {
             if (!Plugin.Enabled.Value) return;
+            PhotonSync.EnsureSubscribed();
+            PhotonSync.ResetMatchVoteState();
             ContinueCount = 0;
-            __instance.roundsToWinGame = Mathf.Clamp(Plugin.InitialRoundsToWin.Value, 1, 50);
+            _awaitingContinueVote = false;
+
+            if (PhotonNetwork.OfflineMode || PhotonNetwork.IsMasterClient)
+            {
+                __instance.roundsToWinGame = Mathf.Clamp(Plugin.InitialRoundsToWin.Value, 1, 50);
+                PhotonSync.PublishHostRules(__instance);
+            }
+            else
+            {
+                __instance.roundsToWinGame = Mathf.Clamp(Plugin.InitialRoundsToWin.Value, 1, 50);
+                PhotonSync.SyncRulesFromHost(__instance);
+            }
+
             WaitingForOtherPlayerField?.SetValue(__instance, true);
+        }
+
+        [HarmonyPatch(typeof(GM_ArmsRace), "StartGame")]
+        [HarmonyPrefix]
+        private static void StartGamePrefix(GM_ArmsRace __instance)
+        {
+            if (!Plugin.Enabled.Value) return;
+            if (PhotonNetwork.OfflineMode || PhotonNetwork.IsMasterClient)
+            {
+                PhotonSync.PublishHostRules(__instance);
+            }
+            else
+            {
+                PhotonSync.SyncRulesFromHost(__instance);
+            }
+        }
+
+        [HarmonyPatch(typeof(GM_ArmsRace), "RPCA_NextRound")]
+        [HarmonyPrefix]
+        private static void RpcaNextRoundPrefix(GM_ArmsRace __instance)
+        {
+            if (!Plugin.Enabled.Value) return;
+            // Always ensure the connecting client evaluates round-win vs game-over using the Host's roundsToWinGame!
+            if (!PhotonNetwork.OfflineMode && !PhotonNetwork.IsMasterClient)
+            {
+                PhotonSync.SyncRulesFromHost(__instance);
+            }
         }
 
         [HarmonyPatch(typeof(GM_ArmsRace), "ResetMatch")]
@@ -131,11 +378,33 @@ namespace RoundsUnlimitedContinue
         private static void ResetMatchPostfix(GM_ArmsRace __instance)
         {
             if (!Plugin.Enabled.Value) return;
+            PhotonSync.ResetMatchVoteState();
             ContinueCount = 0;
-            __instance.roundsToWinGame = Mathf.Clamp(Plugin.InitialRoundsToWin.Value, 1, 50);
-            if (UIHandler.instance != null)
+            _awaitingContinueVote = false;
+
+            if (PhotonNetwork.OfflineMode || PhotonNetwork.IsMasterClient)
             {
-                SetNumberOfRoundsMethod?.Invoke(UIHandler.instance, new object[] { __instance.roundsToWinGame });
+                __instance.roundsToWinGame = Mathf.Clamp(Plugin.InitialRoundsToWin.Value, 1, 50);
+                PhotonSync.PublishHostRules(__instance);
+            }
+            else
+            {
+                PhotonSync.SyncRulesFromHost(__instance);
+                __instance.roundsToWinGame = PhotonSync.ActiveInitRounds;
+            }
+
+            InvokeSetNumberOfRounds(__instance.roundsToWinGame);
+        }
+
+        [HarmonyPatch(typeof(GM_ArmsRace), "RPCA_PlayAgain")]
+        [HarmonyPostfix]
+        private static void RpcaPlayAgainPostfix()
+        {
+            // Fallback compatibility if a remote peer is running v1.0.0 (which only sent RPCA_PlayAgain for Continue YES).
+            if (_awaitingContinueVote && PhotonSync.RemoteVoteEpoch < PhotonSync.CurrentVoteEpoch)
+            {
+                PhotonSync.RemoteVoteEpoch = PhotonSync.CurrentVoteEpoch;
+                PhotonSync.RemoteVote = PhotonSync.VoteContinue;
             }
         }
 
@@ -150,6 +419,19 @@ namespace RoundsUnlimitedContinue
 
         private static IEnumerator UnlimitedGameOverTransition(GM_ArmsRace gm, int winningTeamID)
         {
+            PhotonSync.CurrentVoteEpoch++;
+            int epoch = PhotonSync.CurrentVoteEpoch;
+            _awaitingContinueVote = true;
+
+            if (!PhotonNetwork.OfflineMode && PhotonNetwork.IsMasterClient)
+            {
+                PhotonSync.PublishHostRules(gm);
+            }
+            else if (!PhotonNetwork.OfflineMode)
+            {
+                PhotonSync.SyncRulesFromHost(gm);
+            }
+
             UIHandler.instance.ShowRoundCounterSmall(gm.p1Rounds, gm.p2Rounds, gm.p1Points, gm.p2Points);
 
             var victoryLoc = LocalizedVictoryField?.GetValue(gm) as LocalizedString;
@@ -162,10 +444,10 @@ namespace RoundsUnlimitedContinue
             }
 
             yield return new WaitForSecondsRealtime(2f);
-            ShowSyncedContinuePrompt(gm, winningTeamID);
+            ShowSyncedContinuePrompt(gm, winningTeamID, epoch);
         }
 
-        private static void ShowSyncedContinuePrompt(GM_ArmsRace gm, int winningTeamID)
+        private static void ShowSyncedContinuePrompt(GM_ArmsRace gm, int winningTeamID, int epoch)
         {
             var continueLoc = LocalizedContinueField?.GetValue(gm) as LocalizedString;
             Color promptColor;
@@ -185,52 +467,44 @@ namespace RoundsUnlimitedContinue
                 UIHandler.instance.DisplayScreenTextLoop(promptColor, continueLoc);
             }
 
+            if (UIHandler.instance != null && UIHandler.instance.popUpHandler != null)
+            {
+                PopUpCurrentYesNoField?.SetValue(UIHandler.instance.popUpHandler, PopUpHandler.YesNo.Yes);
+            }
+
             Player pickingPlayer = GetFirstPlayerInTeamMethod?.Invoke(PlayerManager.instance, new object[] { winningTeamID }) as Player;
-            Action<PopUpHandler.YesNo> callback = yesNo => OnContinueDecision(gm, winningTeamID, yesNo);
+            Action<PopUpHandler.YesNo> callback = yesNo => OnContinueDecision(gm, winningTeamID, epoch, yesNo);
             DisplayYesNoLoopMethod?.Invoke(UIHandler.instance, new object[] { pickingPlayer, callback });
 
             // Intentionally do NOT call MapManager.instance.LoadNextLevel() here;
             // RoundOver -> RoundTransition already calls LoadNextLevel() once.
         }
 
-        private static void OnContinueDecision(GM_ArmsRace gm, int winningTeamID, PopUpHandler.YesNo yesNo)
+        private static void OnContinueDecision(GM_ArmsRace gm, int winningTeamID, int epoch, PopUpHandler.YesNo yesNo)
         {
-            if (yesNo == PopUpHandler.YesNo.Yes)
-            {
-                gm.StartCoroutine(IDoSyncedContinue(gm, winningTeamID));
-                return;
-            }
-
-            UIHandler.instance.StopScreenTextLoop();
-            if (PhotonNetwork.OfflineMode && Plugin.OfferRematchOnOfflineDecline.Value && GameOverRematchMethod != null)
-            {
-                // Defer by 1 frame so PopUpHandler.DonePicking() finishes clearing isPicking/playerInputs before StartPicking runs.
-                gm.StartCoroutine(IDeferredGameOverRematch(gm, winningTeamID));
-            }
-            else
-            {
-                DoRestartMethod?.Invoke(gm, null);
-            }
+            int localVote = yesNo == PopUpHandler.YesNo.Yes ? PhotonSync.VoteContinue : PhotonSync.VoteDecline;
+            gm.StartCoroutine(IDoSyncedContinueOrRematch(gm, winningTeamID, epoch, localVote));
         }
 
-        private static IEnumerator IDeferredGameOverRematch(GM_ArmsRace gm, int winningTeamID)
+        private static IEnumerator IDoSyncedContinueOrRematch(GM_ArmsRace gm, int winningTeamID, int epoch, int localVote)
         {
+            // Yield 1 frame FIRST so PopUpHandler.DonePicking() finishes clearing isPicking/playerInputs cleanly.
             yield return null;
-            if (UIHandler.instance != null && UIHandler.instance.popUpHandler != null)
-            {
-                PopUpCurrentYesNoField?.SetValue(UIHandler.instance.popUpHandler, PopUpHandler.YesNo.Yes);
-            }
-            GameOverRematchMethod?.Invoke(gm, new object[] { winningTeamID });
-        }
 
-        private static IEnumerator IDoSyncedContinue(GM_ArmsRace gm, int winningTeamID)
-        {
+            bool bothAgreedContinue = (localVote == PhotonSync.VoteContinue);
+
             if (!PhotonNetwork.OfflineMode)
             {
-                PhotonView pv = gm.GetComponent<PhotonView>();
-                if (pv != null)
+                // Broadcast our Continue vote (YES=1, NO=2) reliably via Photon RaiseEvent.
+                PhotonSync.SendContinueVote(epoch, localVote);
+                if (localVote == PhotonSync.VoteContinue)
                 {
-                    pv.RPC("RPCA_PlayAgain", RpcTarget.Others);
+                    // Also send legacy RPCA_PlayAgain only on YES for compatibility with v1.0.0 peers.
+                    PhotonView pv = gm.GetComponent<PhotonView>();
+                    if (pv != null)
+                    {
+                        pv.RPC("RPCA_PlayAgain", RpcTarget.Others);
+                    }
                 }
 
                 var waitingLoc = LocalizedWaitingField?.GetValue(gm) as LocalizedString;
@@ -241,32 +515,69 @@ namespace RoundsUnlimitedContinue
 
                 float elapsed = 0f;
                 float timeout = Mathf.Max(5f, Plugin.OnlineSyncTimeoutSeconds.Value);
-                while (WaitingForOtherPlayerField != null && (bool)WaitingForOtherPlayerField.GetValue(gm))
+                while (PhotonSync.RemoteVoteEpoch < epoch || PhotonSync.RemoteVote == PhotonSync.VoteNone)
                 {
                     elapsed += Time.unscaledDeltaTime;
                     if (elapsed > timeout)
                     {
-                        Plugin.Log.LogWarning($"Continue sync timed out after {timeout:0}s; returning to menu.");
+                        _awaitingContinueVote = false;
+                        Plugin.Log.LogWarning($"Continue vote sync timed out after {timeout:0}s; returning to menu.");
                         UIHandler.instance.StopScreenTextLoop();
                         DoRestartMethod?.Invoke(gm, null);
                         yield break;
                     }
                     yield return null;
                 }
+
+                int remoteVote = PhotonSync.RemoteVote;
+                bothAgreedContinue = (localVote == PhotonSync.VoteContinue && remoteVote == PhotonSync.VoteContinue);
             }
 
-            yield return null;
+            _awaitingContinueVote = false;
             UIHandler.instance.StopScreenTextLoop();
 
-            int addRounds = Mathf.Clamp(Plugin.ExtraRoundsPerContinue.Value, 1, 50);
+            if (!bothAgreedContinue)
+            {
+                // Either player declined Continue -> transition BOTH players cleanly into the Rematch? prompt!
+                if (Plugin.OfferRematchOnDecline.Value && GameOverRematchMethod != null)
+                {
+                    // Re-arm waitingForOtherPlayer cleanly for vanilla IDoRematch()'s RPCA_PlayAgain handshake!
+                    WaitingForOtherPlayerField?.SetValue(gm, true);
+                    if (UIHandler.instance != null && UIHandler.instance.popUpHandler != null)
+                    {
+                        PopUpCurrentYesNoField?.SetValue(UIHandler.instance.popUpHandler, PopUpHandler.YesNo.Yes);
+                    }
+                    yield return null;
+                    Plugin.Log.LogInfo("Continue declined -> transitioning to synced Rematch prompt.");
+                    GameOverRematchMethod.Invoke(gm, new object[] { winningTeamID });
+                }
+                else
+                {
+                    DoRestartMethod?.Invoke(gm, null);
+                }
+                yield break;
+            }
+
+            // BOTH players chose Continue! Use the HOST's ExtraRoundsPerContinue!
+            if (!PhotonNetwork.OfflineMode && !PhotonNetwork.IsMasterClient)
+            {
+                PhotonSync.SyncRulesFromHost(gm);
+            }
+            int addRounds = Mathf.Clamp(PhotonSync.ActiveExtraRounds, 1, 50);
+
             ContinueCount++;
             gm.roundsToWinGame += addRounds;
             WaitingForOtherPlayerField?.SetValue(gm, true);
 
-            Plugin.Log.LogInfo(
-                $"Continue #{ContinueCount} accepted! roundsToWinGame -> {gm.roundsToWinGame} (score {gm.p1Rounds}-{gm.p2Rounds}, cards preserved).");
+            if (!PhotonNetwork.OfflineMode && PhotonNetwork.IsMasterClient)
+            {
+                PhotonSync.PublishHostRules(gm);
+            }
 
-            SetNumberOfRoundsMethod?.Invoke(UIHandler.instance, new object[] { gm.roundsToWinGame });
+            Plugin.Log.LogInfo(
+                $"Continue #{ContinueCount} accepted! roundsToWinGame -> {gm.roundsToWinGame} (+{addRounds} host step, score {gm.p1Rounds}-{gm.p2Rounds}, cards preserved).");
+
+            InvokeSetNumberOfRounds(gm.roundsToWinGame);
             UIHandler.instance.ShowRoundCounterSmall(gm.p1Rounds, gm.p2Rounds, 0, 0);
 
             // Disable player simulation before RoundOver -> RoundTransition hides/teleports players during card pick.
@@ -278,8 +589,6 @@ namespace RoundsUnlimitedContinue
             int winTeam = CurrentWinningTeamField != null ? (int)CurrentWinningTeamField.GetValue(gm) : winningTeamID;
             int loseTeam = PlayerManager.instance.GetOtherTeam(winTeam);
 
-            // Triggers RoundTransition: resets points to 0, plays PointVisualizer, loads next map once,
-            // runs card pick for the losing player, and keeps every stacked card intact.
             RoundOverMethod?.Invoke(gm, new object[] { winTeam, loseTeam });
         }
     }
@@ -308,7 +617,6 @@ namespace RoundsUnlimitedContinue
         [HarmonyPrefix]
         private static bool ClearPrefix(RoundCounter __instance)
         {
-            // Detach active children before Destroy so childCount is immediately clean on the same frame.
             DetachAndDestroyActive(__instance.p1Populate != null ? __instance.p1Populate.transform : __instance.p1Parent);
             DetachAndDestroyActive(__instance.p2Populate != null ? __instance.p2Populate.transform : __instance.p2Parent);
             return false;
@@ -403,14 +711,9 @@ namespace RoundsUnlimitedContinue
                 if (displayedRounds + points > i)
                 {
                     if (img != null) img.color = winColor;
-                    if (displayedRounds > i)
-                    {
-                        pip.localScale = Vector3.one * baseScale;
-                    }
-                    else
-                    {
-                        pip.localScale = Vector3.one * (baseScale * 0.55f);
-                    }
+                    pip.localScale = displayedRounds > i
+                        ? Vector3.one * baseScale
+                        : Vector3.one * (baseScale * 0.55f);
                 }
                 else
                 {
@@ -434,8 +737,6 @@ namespace RoundsUnlimitedContinue
             }
 
             int maxPips = Mathf.Clamp(Plugin.MaxVisibleRoundPips.Value, 5, 25);
-            // PointVisualizer calls GetPointPos BEFORE roundCounterSmall.UpdateRounds on normal rounds
-            // (so rawRounds is 0-indexed: 0 for round 1, 1 for round 2, etc., matching vanilla RoundCounter.cs:139).
             int idx = Mathf.Clamp(rawRounds % maxPips, 0, pips.Count - 1);
             __result = pips[idx].position;
             return false;

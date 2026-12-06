@@ -561,7 +561,8 @@ private struct OptimizationSheet: View {
                         .font(StudioFonts.section(14.5))
                         .foregroundStyle(StudioPalette.ink)
 
-                    settingToggle("Enable Infinite Continue", subtitle: "Offers Continue instead of resetting cards after reaching roundsToWinGame.", isOn: $engine.settings.continueEnabled)
+                    settingToggle("Enable Infinite Continue", subtitle: "Host controls Initial Rounds & +Rounds per Continue for both players online.", isOn: $engine.settings.continueEnabled)
+                    settingToggle("Offer Rematch When Declining Continue", subtitle: "Choosing No on Continue falls through to a synced Rematch? prompt (fresh cards) in both Online and Local play.", isOn: $engine.settings.offerRematchOnDecline)
 
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
@@ -620,6 +621,25 @@ private struct OptimizationSheet: View {
                         .foregroundStyle(StudioPalette.ink)
 
                     settingToggle("Disable Unity Metal Display Link", subtitle: "Sets UNITY_USE_METAL_DISPLAY_LINK=0 to prevent Cmd-Tab freezes and frame pacing stutters.", isOn: $engine.settings.disableMetalDisplayLink)
+                    settingToggle("Fix macOS Cursor Reset on Edge / Titlebar Hover", subtitle: "Automatically restores ROUNDS's custom crosshair when the mouse returns from off-screen or the top traffic-light bar.", isOn: $engine.settings.fixMacCursorReset)
+
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("VSync Override")
+                                .font(StudioFonts.bodyMedium(13))
+                            Text("Off is recommended on macOS (VSync introduces Metal FPS stutter; use the FPS cap below).")
+                                .font(StudioFonts.body(11.5))
+                                .foregroundStyle(StudioPalette.mutedInk)
+                        }
+                        Spacer()
+                        Picker("", selection: $engine.settings.vSyncMode) {
+                            Text("Off (Recommended)").tag(0)
+                            Text("On (Every VBlank)").tag(1)
+                            Text("Game Default").tag(-1)
+                        }
+                        .labelsHidden()
+                        .frame(width: 155)
+                    }
 
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {

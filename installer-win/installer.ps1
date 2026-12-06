@@ -87,7 +87,8 @@ if (Test-Path -LiteralPath $DefaultCfg) {
         $rawCfg = Get-Content -LiteralPath $DefaultCfg -Raw
         if ($rawCfg -match 'InitialRoundsToWin\s*=\s*(\d+)') { $defaultInitial = [int]$Matches[1] }
         if ($rawCfg -match 'ExtraRoundsPerContinue\s*=\s*(\d+)') { $defaultExtra = [int]$Matches[1] }
-        if ($rawCfg -match 'OfferRematchOnOfflineDecline\s*=\s*(true|false)') { $defaultOfferRematch = $Matches[1].ToLower() }
+        if ($rawCfg -match 'OfferRematchOnDecline\s*=\s*(true|false)') { $defaultOfferRematch = $Matches[1].ToLower() }
+        elseif ($rawCfg -match 'OfferRematchOnOfflineDecline\s*=\s*(true|false)') { $defaultOfferRematch = $Matches[1].ToLower() }
         if ($rawCfg -match 'OnlineSyncTimeoutSeconds\s*=\s*(\d+)') { $defaultSyncTimeout = [int]$Matches[1] }
         if ($rawCfg -match 'MaxVisibleRoundPips\s*=\s*(\d+)') { $defaultMaxPips = [int]$Matches[1] }
         if ($rawCfg -match 'CompactCardBarThreshold\s*=\s*(\d+)') { $defaultCardBarThreshold = [int]$Matches[1] }
@@ -120,7 +121,7 @@ function Write-ModConfig([string]$GameDir, [int]$InitialRounds, [int]$ExtraRound
 Enabled = true
 InitialRoundsToWin = $InitialRounds
 ExtraRoundsPerContinue = $ExtraRounds
-OfferRematchOnOfflineDecline = $defaultOfferRematch
+OfferRematchOnDecline = $defaultOfferRematch
 OnlineSyncTimeoutSeconds = $defaultSyncTimeout
 
 [UI]
