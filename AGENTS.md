@@ -11,7 +11,7 @@ Native macOS `ROUNDS.app` (`1.1.2`, Unity `2022.3.34f1` Universal Mono) mod suit
 - **Keep everything on the SSD:** `/Volumes/Gabi's SSD/CodingProjects/Rounds-Mac` (use `.tools/dotnet`, `.nuget`, `backups/`, `working-game/`). Do not bloat the internal Mac SSD.
 - **Never commit game binaries or toolchains:** `ROUNDS.app/`, `backups/`, `working-game/`, `.tools/`, `.nuget/` are gitignored.
 - **Never mutate the live Steam install** unless explicitly instructed by the user; test against `working-game/ROUNDS.app` copied from `backups/ROUNDS-vanilla.app`.
-- **Private git repo only:** Never make the repository public or publish public releases.
+- **Public git repo:** Never commit secrets, personal identifiers, or hardcoded local paths; publish releases via `release.sh`.
 - **No desktop notifications** (`BOUNCE_NOTIFY=0`).
 
 ## Model & Delegation Policy (User Mandated)
