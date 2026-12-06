@@ -168,6 +168,7 @@ namespace RoundsMacFixes
             _harmony.PatchAll(typeof(ParticleOptimizationPatches));
             _harmony.PatchAll(typeof(ArtHandlerPatches));
             _harmony.PatchAll(typeof(MapManagerPatches));
+            _harmony.PatchAll(typeof(UiVersionBadgePatches));
             if (EnableModShaderFallback.Value)
             {
                 _harmony.PatchAll(typeof(MetalShaderFallbackPatches));
@@ -765,6 +766,24 @@ namespace RoundsMacFixes
                 mat.shader = replacement;
                 Plugin.Log.LogInfo($"[MetalShaderFallback] Rebound unsupported shader '{origName}' -> '{replacement.name}' on material '{mat.name}'.");
             }
+        }
+    }
+
+    internal static class UiVersionBadgePatches
+    {
+        private static readonly FieldInfo TextField = AccessTools.Field(typeof(UIVersion), "m_text");
+
+        [HarmonyPatch(typeof(UIVersion), "Awake")]
+        [HarmonyPostfix]
+        private static void AwakePostfix(UIVersion __instance)
+        {
+            var tmp = TextField?.GetValue(__instance) as TextMeshProUGUI;
+            if (tmp == null) return;
+
+            tmp.enableWordWrapping = false;
+            tmp.overflowMode = TextOverflowModes.Overflow;
+            string fpsTag = Plugin.TargetFPS.Value > 0 ? $"{Plugin.TargetFPS.Value} FPS" : "Uncapped";
+            tmp.text += $"  |  Mac Fixes ({fpsTag})";
         }
     }
 }

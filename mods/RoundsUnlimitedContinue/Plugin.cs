@@ -7,6 +7,7 @@ using BepInEx.Configuration;
 using BepInEx.Logging;
 using HarmonyLib;
 using Photon.Pun;
+using TMPro;
 using UnityEngine;
 using UnityEngine.Localization;
 using UnityEngine.UI;
@@ -81,6 +82,7 @@ namespace RoundsUnlimitedContinue
             _harmony.PatchAll(typeof(GmArmsRacePatches));
             _harmony.PatchAll(typeof(RoundCounterPatches));
             _harmony.PatchAll(typeof(CardBarPatches));
+            _harmony.PatchAll(typeof(UiVersionBadgePatches));
 
             Log.LogInfo($"{PluginName} v{PluginVersion} loaded (Initial={InitialRoundsToWin.Value}, +{ExtraRoundsPerContinue.Value}/continue).");
         }
@@ -483,6 +485,24 @@ namespace RoundsUnlimitedContinue
                 }
                 layout.spacing = cards.Count > threshold ? Mathf.Clamp(orig * scale, 1f, orig) : orig;
             }
+        }
+    }
+
+    internal static class UiVersionBadgePatches
+    {
+        private static readonly FieldInfo TextField = AccessTools.Field(typeof(UIVersion), "m_text");
+
+        [HarmonyPatch(typeof(UIVersion), "Awake")]
+        [HarmonyPostfix]
+        private static void AwakePostfix(UIVersion __instance)
+        {
+            if (!Plugin.Enabled.Value) return;
+            var tmp = TextField?.GetValue(__instance) as TextMeshProUGUI;
+            if (tmp == null) return;
+
+            tmp.enableWordWrapping = false;
+            tmp.overflowMode = TextOverflowModes.Overflow;
+            tmp.text += $"  |  Unlimited Continue (+{Plugin.ExtraRoundsPerContinue.Value})";
         }
     }
 }
