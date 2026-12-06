@@ -29,14 +29,25 @@ final class PatcherEngine {
 
     // MARK: - Payload Resolution (App Bundle or Dev Workspace)
 
+    private var devRootURL: URL? {
+        if let envRoot = ProcessInfo.processInfo.environment["ROUNDS_ROOT"], !envRoot.isEmpty {
+            return URL(fileURLWithPath: envRoot)
+        }
+        let cwd = URL(fileURLWithPath: fm.currentDirectoryPath)
+        if fm.fileExists(atPath: cwd.appendingPathComponent("dist/plugins").path) {
+            return cwd
+        }
+        return nil
+    }
+
     private var payloadsDir: URL? {
         if let bundled = Bundle.main.resourceURL?.appendingPathComponent("Payloads"),
            fm.fileExists(atPath: bundled.path) {
             return bundled
         }
         // Fallback when running via `swift run` during development
-        let devRoot = URL(fileURLWithPath: "/Volumes/Gabi's SSD/CodingProjects/Rounds-Mac")
-        if fm.fileExists(atPath: devRoot.appendingPathComponent("dist/plugins").path) {
+        if let devRoot = devRootURL,
+           fm.fileExists(atPath: devRoot.appendingPathComponent("dist/plugins").path) {
             return devRoot
         }
         return nil
@@ -47,8 +58,8 @@ final class PatcherEngine {
            fm.fileExists(atPath: bundled.path) {
             return bundled
         }
-        let devURL = URL(fileURLWithPath: "/Volumes/Gabi's SSD/CodingProjects/Rounds-Mac").appendingPathComponent(devRelativePath)
-        if fm.fileExists(atPath: devURL.path) {
+        if let devURL = devRootURL?.appendingPathComponent(devRelativePath),
+           fm.fileExists(atPath: devURL.path) {
             return devURL
         }
         return nil
@@ -64,11 +75,13 @@ final class PatcherEngine {
             candidates.append(URL(fileURLWithPath: saved))
         }
 
-        candidates.append(contentsOf: [
-            home.appendingPathComponent("Library/Application Support/Steam/steamapps/common/ROUNDS/ROUNDS.app"),
-            URL(fileURLWithPath: "/Volumes/Gabi's SSD/CodingProjects/Rounds-Mac/working-game/ROUNDS.app"),
-            URL(fileURLWithPath: "/Volumes/Gabi's SSD/CodingProjects/Rounds-Mac/ROUNDS.app")
-        ])
+        candidates.append(
+            home.appendingPathComponent("Library/Application Support/Steam/steamapps/common/ROUNDS/ROUNDS.app")
+        )
+        if let devRoot = devRootURL {
+            candidates.append(devRoot.appendingPathComponent("working-game/ROUNDS.app"))
+            candidates.append(devRoot.appendingPathComponent("ROUNDS.app"))
+        }
 
         for candidate in candidates {
             if isValidRoundsBundle(candidate) {
@@ -367,7 +380,7 @@ final class PatcherEngine {
         CompactCardBarThreshold = \(settings.compactCardBarThreshold)
         """
         try continueCfg.write(
-            to: cfgDir.appendingPathComponent("com.keatonlyons.rounds.unlimitedcontinue.cfg"),
+            to: cfgDir.appendingPathComponent("com.roundsmac.rounds.unlimitedcontinue.cfg"),
             atomically: true,
             encoding: .utf8
         )
@@ -403,7 +416,7 @@ final class PatcherEngine {
         EnableModShaderFallback = \(settings.enableModShaderFallback ? "true" : "false")
         """
         try macFixesCfg.write(
-            to: cfgDir.appendingPathComponent("com.keatonlyons.rounds.macfixes.cfg"),
+            to: cfgDir.appendingPathComponent("com.roundsmac.rounds.macfixes.cfg"),
             atomically: true,
             encoding: .utf8
         )
@@ -646,7 +659,7 @@ final class PatcherEngine {
                 try runProcess("/usr/bin/unzip", arguments: ["-oq", sourceZip.path, "-d", stage.path])
 
                 // Inject matching Continue settings so both players match immediately
-                let cfgURL = stage.appendingPathComponent("RoundsUnlimited-Windows-Installer/payload/com.keatonlyons.rounds.unlimitedcontinue.cfg")
+                let cfgURL = stage.appendingPathComponent("RoundsUnlimited-Windows-Installer/payload/com.roundsmac.rounds.unlimitedcontinue.cfg")
                 let cfg = """
                 [Continue]
                 Enabled = \(settings.continueEnabled ? "true" : "false")
@@ -733,7 +746,7 @@ final class PatcherEngine {
 
     private func loadConfigFromGameIfPresent(gameDir: URL) {
         let cfgDir = gameDir.appendingPathComponent("BepInEx/config")
-        if let contText = try? String(contentsOf: cfgDir.appendingPathComponent("com.keatonlyons.rounds.unlimitedcontinue.cfg"), encoding: .utf8) {
+        if let contText = try? String(contentsOf: cfgDir.appendingPathComponent("com.roundsmac.rounds.unlimitedcontinue.cfg"), encoding: .utf8) {
             if let v = parseInt(contText, key: "InitialRoundsToWin") { settings.initialRoundsToWin = v }
             if let v = parseInt(contText, key: "ExtraRoundsPerContinue") { settings.extraRoundsPerContinue = v }
         }

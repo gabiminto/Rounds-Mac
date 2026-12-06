@@ -19,12 +19,9 @@ DerivedData/
 dist/
 *.xcarchive
 
-# Bounce orchestration volatile logs & locks
-.opencode-orch/*/wave-*.log
-.opencode-orch/*/*.lock
-.opencode-orch/*/progress-url.txt
-.opencode-orch/*/status.json
-.opencode-orch/*/watchdog.json
+# Bounce orchestration & local helper scripts
+.opencode-orch/
+gh.sh
 
 # macOS junk
 .DS_Store

@@ -21,7 +21,7 @@ namespace RoundsUnlimitedContinue
     [BepInPlugin(PluginGuid, PluginName, PluginVersion)]
     public class Plugin : BaseUnityPlugin
     {
-        public const string PluginGuid = "com.keatonlyons.rounds.unlimitedcontinue";
+        public const string PluginGuid = "com.roundsmac.rounds.unlimitedcontinue";
         public const string PluginName = "ROUNDS Unlimited Continue";
         public const string PluginVersion = "1.1.0";
 

@@ -20,7 +20,7 @@ namespace RoundsMacFixes
     [BepInPlugin(PluginGuid, PluginName, PluginVersion)]
     public class Plugin : BaseUnityPlugin
     {
-        public const string PluginGuid = "com.keatonlyons.rounds.macfixes";
+        public const string PluginGuid = "com.roundsmac.rounds.macfixes";
         public const string PluginName = "ROUNDS macOS Fixes & Optimizations";
         public const string PluginVersion = "1.0.0";
 

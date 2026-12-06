@@ -11,7 +11,7 @@ $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $PayloadDir = Join-Path $ScriptDir "payload"
 $BepInExZip = Join-Path $PayloadDir "BepInEx_win_x64.zip"
 $ModDll = Join-Path $PayloadDir "RoundsUnlimitedContinue.dll"
-$DefaultCfg = Join-Path $PayloadDir "com.keatonlyons.rounds.unlimitedcontinue.cfg"
+$DefaultCfg = Join-Path $PayloadDir "com.roundsmac.rounds.unlimitedcontinue.cfg"
 
 function Find-SteamRoundsPath {
     $candidates = New-Object System.Collections.Generic.List[string]
@@ -114,7 +114,7 @@ function Write-ModConfig([string]$GameDir, [int]$InitialRounds, [int]$ExtraRound
         [System.IO.File]::WriteAllText($bepCfgPath, "[Chainloader]`r`nHideManagerGameObject = true`r`n", $utf8NoBom)
     }
 
-    $cfgPath = Join-Path $cfgDir "com.keatonlyons.rounds.unlimitedcontinue.cfg"
+    $cfgPath = Join-Path $cfgDir "com.roundsmac.rounds.unlimitedcontinue.cfg"
     $cfgText = @"
 ## Settings file created by ROUNDS Unlimited Continue Windows Installer
 [Continue]
