@@ -13,7 +13,7 @@ Native macOS patcher, BepInEx mods, and a Windows friend installer for Steam `RO
 6. Launch `ROUNDS` from Steam (or click `Launch ROUNDS via Steam` in the app).
 
 Optional features inside `RoundsMacPatcher.app`:
-- Drop any Thunderstore `.zip` mod onto the window to install it into `BepInEx/plugins`, then enable, disable, or remove it from the plugins list.
+- (Experimental) Drop any Thunderstore `.zip` mod onto the window to install it into `BepInEx/plugins`, then enable, disable, or remove it from the plugins list. Most Thunderstore mods target the older `old-rounds-for-mods` Unity 2019 branch or DirectX shaders and may not work on Steam `1.1.2` macOS.
 - Adjust Continue round counts and macOS Metal performance settings in the config view and click `Save Config`.
 - Click `Export Windows Friend Installer…` to generate a `RoundsUnlimited-Windows-Installer.zip` pre-configured with your Continue settings.
 - Click `Restore Vanilla` at any time to remove the patch and restore the original game files.
@@ -79,3 +79,7 @@ bash release.sh v1.0.1
 - `installer-win/`: Windows batch/PowerShell installer and `build-windows-bundle.sh`
 - `docs/decompilation-audit.md`: Notes from auditing the `1.1.2` game assemblies
 - `build-all.sh` and `release.sh`: Full build and GitHub release scripts
+
+## AI Disclosure
+
+Parts of this project, including the C# BepInEx plugins, SwiftUI patcher, Windows installer, and documentation, were written and audited with AI coding assistants.
