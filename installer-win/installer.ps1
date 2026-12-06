@@ -99,6 +99,20 @@ function Write-ModConfig([string]$GameDir, [int]$InitialRounds, [int]$ExtraRound
     if (-not (Test-Path -LiteralPath $cfgDir)) {
         New-Item -ItemType Directory -Path $cfgDir -Force | Out-Null
     }
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
+    # Unity 2022 destroys BepInEx_Manager on scene load unless HideManagerGameObject = true!
+    $bepCfgPath = Join-Path $cfgDir "BepInEx.cfg"
+    if (Test-Path -LiteralPath $bepCfgPath) {
+        $bepText = Get-Content -LiteralPath $bepCfgPath -Raw
+        if ($bepText -match 'HideManagerGameObject\s*=\s*false') {
+            $bepText = $bepText -replace 'HideManagerGameObject\s*=\s*false', 'HideManagerGameObject = true'
+            [System.IO.File]::WriteAllText($bepCfgPath, $bepText, $utf8NoBom)
+        }
+    } else {
+        [System.IO.File]::WriteAllText($bepCfgPath, "[Chainloader]`r`nHideManagerGameObject = true`r`n", $utf8NoBom)
+    }
+
     $cfgPath = Join-Path $cfgDir "com.keatonlyons.rounds.unlimitedcontinue.cfg"
     $cfgText = @"
 ## Settings file created by ROUNDS Unlimited Continue Windows Installer
@@ -113,7 +127,6 @@ OnlineSyncTimeoutSeconds = $defaultSyncTimeout
 MaxVisibleRoundPips = $defaultMaxPips
 CompactCardBarThreshold = $defaultCardBarThreshold
 "@
-    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     [System.IO.File]::WriteAllText($cfgPath, $cfgText, $utf8NoBom)
 }
 

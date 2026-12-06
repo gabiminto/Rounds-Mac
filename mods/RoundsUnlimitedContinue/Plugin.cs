@@ -36,6 +36,9 @@ namespace RoundsUnlimitedContinue
         private void Awake()
         {
             Log = Logger;
+            // Prevent Unity 2022 scene loads from destroying the BepInEx manager when HideManagerGameObject is false.
+            gameObject.hideFlags = HideFlags.HideAndDontSave;
+            UnityEngine.Object.DontDestroyOnLoad(gameObject);
 
             Enabled = Config.Bind(
                 "Continue",
@@ -92,12 +95,6 @@ namespace RoundsUnlimitedContinue
         private void Start()
         {
             UiVersionBadgePatches.ApplyToAllExisting();
-        }
-
-        private void OnDestroy()
-        {
-            SceneManager.sceneLoaded -= UiVersionBadgePatches.OnSceneLoaded;
-            _harmony?.UnpatchSelf();
         }
     }
 
@@ -535,6 +532,7 @@ namespace RoundsUnlimitedContinue
             tmp.enableWordWrapping = false;
             tmp.overflowMode = TextOverflowModes.Overflow;
             tmp.text = $"<color=#F5A623>{TagMarker} (+{Plugin.ExtraRoundsPerContinue.Value})</color>  •  " + tmp.text;
+            Plugin.Log?.LogInfo($"Applied main-menu badge: {tmp.text}");
         }
     }
 }

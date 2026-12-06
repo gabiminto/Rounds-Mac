@@ -57,6 +57,9 @@ namespace RoundsMacFixes
         private void Awake()
         {
             Log = Logger;
+            // Prevent Unity 2022 scene loads from destroying the BepInEx manager when HideManagerGameObject is false.
+            gameObject.hideFlags = HideFlags.HideAndDontSave;
+            UnityEngine.Object.DontDestroyOnLoad(gameObject);
 
             TargetFPS = Config.Bind(
                 "Display",
@@ -191,13 +194,6 @@ namespace RoundsMacFixes
                 _nextEnforceTime = Time.unscaledTime + 2.0f;
                 ApplyDisplayAndGcSettings();
             }
-        }
-
-        private void OnDestroy()
-        {
-            SceneManager.sceneLoaded -= UiVersionBadgePatches.OnSceneLoaded;
-            SceneManager.sceneLoaded -= MetalShaderFallbackPatches.OnSceneLoaded;
-            _harmony?.UnpatchSelf();
         }
 
         internal static void ApplyDisplayAndGcSettings()
@@ -814,6 +810,7 @@ namespace RoundsMacFixes
             tmp.overflowMode = TextOverflowModes.Overflow;
             string fpsTag = Plugin.TargetFPS.Value > 0 ? $"{Plugin.TargetFPS.Value} FPS" : "Uncapped";
             tmp.text = $"<color=#7FD8A8>{TagMarker} ({fpsTag})</color>  •  " + tmp.text;
+            Plugin.Log?.LogInfo($"Applied main-menu badge: {tmp.text}");
         }
     }
 }
