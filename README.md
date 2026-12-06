@@ -2,6 +2,10 @@
 
 Native macOS patcher, BepInEx mods, and a Windows friend installer for Steam `ROUNDS` (`1.1.2`, Unity `2022.3.34f1`). It lets Mac and Windows players stay on the default Steam `1.1.2` branch with working Steam Invites, Room Codes, and infinite Continue past 5 rounds while keeping all stacked cards.
 
+## AI Disclosure
+
+This project was made entirely with AI.
+
 ## How to Use (macOS)
 
 1. Make sure `ROUNDS` on Steam is on the default public `1.1.2` branch (do not switch to `old-rounds-for-mods`).
@@ -79,7 +83,3 @@ bash release.sh v1.0.1
 - `installer-win/`: Windows batch/PowerShell installer and `build-windows-bundle.sh`
 - `docs/decompilation-audit.md`: Notes from auditing the `1.1.2` game assemblies
 - `build-all.sh` and `release.sh`: Full build and GitHub release scripts
-
-## AI Disclosure
-
-Parts of this project, including the C# BepInEx plugins, SwiftUI patcher, Windows installer, and documentation, were written and audited with AI coding assistants.
