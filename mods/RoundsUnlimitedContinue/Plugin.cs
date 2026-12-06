@@ -35,6 +35,7 @@ namespace RoundsUnlimitedContinue
         internal static ConfigEntry<float> OnlineSyncTimeoutSeconds;
         internal static ConfigEntry<int> MaxVisibleRoundPips;
         internal static ConfigEntry<int> CompactCardBarThreshold;
+        internal static ConfigEntry<bool> FixClientLevelPhaseThrough;
 
         private void Awake()
         {
@@ -85,11 +86,18 @@ namespace RoundsUnlimitedContinue
                 8,
                 new ConfigDescription("Start smoothly compacting CardBar badges once a player stacks more than this many cards.", new AcceptableValueRange<int>(4, 30)));
 
+            FixClientLevelPhaseThrough = Config.Bind(
+                "Stability",
+                "FixClientLevelPhaseThrough",
+                true,
+                "Hold players until all MapTransition floor/wall colliders finish entering and sync Physics2D transforms, preventing connecting clients from phasing through newly loaded levels.");
+
             _harmony = new Harmony(PluginGuid);
             _harmony.PatchAll(typeof(GmArmsRacePatches));
             _harmony.PatchAll(typeof(RoundCounterPatches));
             _harmony.PatchAll(typeof(CardBarPatches));
             _harmony.PatchAll(typeof(UiVersionBadgePatches));
+            _harmony.PatchAll(typeof(LevelSpawnCollisionFixPatches));
             SceneManager.sceneLoaded += UiVersionBadgePatches.OnSceneLoaded;
             PhotonSync.EnsureSubscribed();
 
@@ -834,6 +842,213 @@ namespace RoundsUnlimitedContinue
             tmp.overflowMode = TextOverflowModes.Overflow;
             tmp.text = $"<color=#F5A623>{TagMarker} (+{Plugin.ExtraRoundsPerContinue.Value})</color>  •  " + tmp.text;
             Plugin.Log?.LogInfo($"Applied main-menu badge: {tmp.text}");
+        }
+    }
+
+    /// <summary>
+    /// Fixes connecting-client level phase-through on newly loaded maps:
+    /// 1. Tracks ALL entering MapTransition pieces (vanilla sets MapTransition.isTransitioning = false when the FIRST piece finishes).
+    /// 2. Re-enables all Collider2D components (including child colliders) when pieces finish entering.
+    /// 3. Holds players at spawn (kinematic, zero velocity, stale SyncPlayerMovement cleared) until every piece has finished
+    ///    entering and Physics2D.SyncTransforms() has run, then releases simulation cleanly.
+    /// 4. Fixes vanilla MapManager.OnLevelFinishedLoading assigning map.levelID before updating currentLevelID.
+    /// </summary>
+    internal static class LevelSpawnCollisionFixPatches
+    {
+        private static readonly MethodInfo ToggleMethod = AccessTools.Method(typeof(MapTransition), "Toggle");
+        private static readonly MethodInfo IgnoreWallMethod = AccessTools.Method(typeof(PlayerCollision), "IgnoreWallForFrames");
+        private static readonly FieldInfo PvSimulatedField = AccessTools.Field(typeof(PlayerVelocity), "simulated");
+        private static readonly FieldInfo PvKinematicField = AccessTools.Field(typeof(PlayerVelocity), "isKinematic");
+        private static readonly FieldInfo PvVelocityField = AccessTools.Field(typeof(PlayerVelocity), "velocity");
+        private static readonly FieldInfo SyncPackagesField = AccessTools.Field(typeof(SyncPlayerMovement), "syncPackages");
+        private static readonly FieldInfo MapLevelIdField = AccessTools.Field(typeof(Map), "levelID");
+
+        private static int _activeEnterPieces;
+        private static float _enterTransitionStartTime;
+        private static bool _inEnterCall;
+
+        internal static bool IsMapStillEntering =>
+            _activeEnterPieces > 0 && (Time.unscaledTime - _enterTransitionStartTime) < 2.5f;
+
+        [HarmonyPatch(typeof(MapManager), "OnLevelFinishedLoading")]
+        [HarmonyPostfix]
+        private static void FixLoadedMapLevelIdPostfix(MapManager __instance)
+        {
+            if (!Plugin.FixClientLevelPhaseThrough.Value) return;
+            if (__instance.currentMap != null && __instance.currentMap.Map != null)
+            {
+                MapLevelIdField?.SetValue(__instance.currentMap.Map, __instance.currentLevelID);
+            }
+        }
+
+        [HarmonyPatch(typeof(MapTransition), "Enter")]
+        [HarmonyPrefix]
+        private static void MapTransitionEnterPrefix()
+        {
+            if (!Plugin.FixClientLevelPhaseThrough.Value) return;
+            _activeEnterPieces = 0;
+            _enterTransitionStartTime = Time.unscaledTime;
+            _inEnterCall = true;
+        }
+
+        [HarmonyPatch(typeof(MapTransition), "Enter")]
+        [HarmonyFinalizer]
+        private static void MapTransitionEnterFinalizer()
+        {
+            _inEnterCall = false;
+        }
+
+        [HarmonyPatch(typeof(MapTransition), "Move")]
+        [HarmonyPrefix]
+        private static bool MapTransitionMovePrefix(
+            MapTransition __instance,
+            GameObject target,
+            Vector3 distance,
+            Map targetMap,
+            ref IEnumerator __result)
+        {
+            if (!Plugin.FixClientLevelPhaseThrough.Value || !_inEnterCall) return true;
+
+            _activeEnterPieces++;
+            __result = TrackedEnterMove(__instance, target, distance, targetMap);
+            return false;
+        }
+
+        private static IEnumerator TrackedEnterMove(MapTransition mt, GameObject target, Vector3 distance, Map targetMap)
+        {
+            MapTransition.isTransitioning = true;
+            if (mt.borderObject != null) mt.borderObject.SetActive(false);
+
+            try
+            {
+                const float maxRandomDelay = 0.25f;
+                float randomDelay = UnityEngine.Random.Range(0f, maxRandomDelay);
+                yield return new WaitForSecondsRealtime(randomDelay);
+
+                if (target != null)
+                {
+                    Vector3 startPos = target.transform.position;
+                    float duration = mt.curve != null && mt.curve.keys.Length > 0
+                        ? mt.curve.keys[mt.curve.keys.Length - 1].time
+                        : 0.4f;
+                    float elapsed = 0f;
+                    while (elapsed < duration && target != null)
+                    {
+                        elapsed += Time.unscaledDeltaTime;
+                        target.transform.position = startPos + distance * mt.curve.Evaluate(elapsed);
+                        yield return null;
+                    }
+
+                    if (target != null)
+                    {
+                        target.transform.position = startPos + distance;
+                        ToggleMethod?.Invoke(mt, new object[] { target, true });
+                    }
+                }
+
+                yield return new WaitForSecondsRealtime(maxRandomDelay - randomDelay);
+                if (targetMap != null)
+                {
+                    targetMap.hasEntered = true;
+                }
+            }
+            finally
+            {
+                _activeEnterPieces = Mathf.Max(0, _activeEnterPieces - 1);
+                if (_activeEnterPieces == 0)
+                {
+                    Physics2D.SyncTransforms();
+                    MapTransition.isTransitioning = false;
+                    if (mt.borderObject != null) mt.borderObject.SetActive(true);
+                }
+            }
+        }
+
+        [HarmonyPatch(typeof(PlayerManager), "Move")]
+        [HarmonyPrefix]
+        private static bool PlayerManagerMovePrefix(
+            PlayerManager __instance,
+            PlayerVelocity player,
+            Vector3 targetPos,
+            ref IEnumerator __result)
+        {
+            if (!Plugin.FixClientLevelPhaseThrough.Value) return true;
+            __result = SafePlayerMove(__instance, player, targetPos);
+            return false;
+        }
+
+        private static IEnumerator SafePlayerMove(PlayerManager pm, PlayerVelocity player, Vector3 targetPos)
+        {
+            if (player == null) yield break;
+
+            Player pComp = player.GetComponent<Player>();
+            if (pComp != null) pComp.data.isPlaying = false;
+            PvSimulatedField?.SetValue(player, false);
+            PvKinematicField?.SetValue(player, true);
+            PvVelocityField?.SetValue(player, Vector2.zero);
+
+            ClearStaleSyncPackages(player);
+
+            Vector3 distance = targetPos - player.transform.position;
+            Vector3 startPos = player.transform.position;
+            PlayerCollision col = player.GetComponent<PlayerCollision>();
+            float duration = pm.playerMoveCurve != null && pm.playerMoveCurve.keys.Length > 0
+                ? pm.playerMoveCurve.keys[pm.playerMoveCurve.keys.Length - 1].time
+                : 0.4f;
+
+            float elapsed = 0f;
+            while (elapsed < duration && player != null)
+            {
+                if (col != null) IgnoreWallMethod?.Invoke(col, new object[] { 2 });
+                elapsed += Mathf.Clamp(Time.unscaledDeltaTime, 0f, 0.02f);
+                player.transform.position = startPos + distance * pm.playerMoveCurve.Evaluate(elapsed);
+                yield return null;
+            }
+
+            if (player == null) yield break;
+
+            // Vanilla 10-frame settle hold PLUS wait until ALL entering map colliders have finished sliding in!
+            int frames = 0;
+            float waitGuard = 0f;
+            while (player != null && (frames < 10 || ((IsMapStillEntering || MapTransition.isTransitioning) && waitGuard < 2.5f)))
+            {
+                player.transform.position = targetPos;
+                PvVelocityField?.SetValue(player, Vector2.zero);
+                frames++;
+                waitGuard += Time.unscaledDeltaTime;
+                yield return null;
+            }
+
+            if (player == null) yield break;
+
+            // Force Physics2D to register every floor/wall collider at its settled position before releasing simulation.
+            Physics2D.SyncTransforms();
+            player.transform.position = targetPos;
+            PvVelocityField?.SetValue(player, Vector2.zero);
+            ClearStaleSyncPackages(player);
+
+            PvSimulatedField?.SetValue(player, true);
+            PvKinematicField?.SetValue(player, false);
+
+            if (pComp != null)
+            {
+                pComp.data.isPlaying = true;
+                pComp.data.healthHandler.Revive();
+            }
+            if (CardChoiceVisuals.instance != null)
+            {
+                CardChoiceVisuals.instance.Hide();
+            }
+        }
+
+        private static void ClearStaleSyncPackages(PlayerVelocity player)
+        {
+            if (player == null || SyncPackagesField == null) return;
+            SyncPlayerMovement sync = player.GetComponent<SyncPlayerMovement>();
+            if (sync != null && SyncPackagesField.GetValue(sync) is IList list)
+            {
+                list.Clear();
+            }
         }
     }
 }
