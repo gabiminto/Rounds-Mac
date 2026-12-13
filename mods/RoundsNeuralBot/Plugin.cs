@@ -384,13 +384,24 @@ namespace RoundsNeuralBot
                 return true;
 
             // Bot owns Player 2's GeneralInput in Local 1v1
-            plugin.Motor.StepAndInject(
-                __instance,
-                bot,
-                opp,
-                plugin.Sync.ActiveNet,
-                plugin.GetDifficultyPreset(),
-                Time.deltaTime);
+            try
+            {
+                plugin.Motor.StepAndInject(
+                    __instance,
+                    bot,
+                    opp,
+                    plugin.Sync.ActiveNet,
+                    plugin.GetDifficultyPreset(),
+                    Time.deltaTime);
+            }
+            catch (Exception ex)
+            {
+                if (!_loggedStepError)
+                {
+                    _loggedStepError = true;
+                    Plugin.Log?.LogError($"[Bot] StepAndInject exception: {ex}");
+                }
+            }
 
             return false;
         }
@@ -410,6 +421,7 @@ namespace RoundsNeuralBot
             Plugin.Instance?.Drafter.Reset();
         }
 
+        private static bool _loggedStepError;
         private static float _p1JoinedAt = -1f;
         private static float _nextAutoJoinAt = 0f;
 
@@ -446,31 +458,43 @@ namespace RoundsNeuralBot
             {
                 _nextAutoJoinAt = now + 1.5f;
                 _p1JoinedAt = -1f;
+                Plugin.Log?.LogInfo("[AutoJoin] Spawning Neural Bot as Player 2 in Local Versus.");
                 MiCreatePlayer?.Invoke(__instance, new object[] { null, false });
             }
         }
 
         [HarmonyPatch(typeof(CharacterSelectionInstance), "Update")]
-        [HarmonyPostfix]
-        private static void CharacterSelectionInstance_Update_Postfix(CharacterSelectionInstance __instance)
+        [HarmonyPrefix]
+        private static bool CharacterSelectionInstance_Update_Prefix(CharacterSelectionInstance __instance)
         {
             if (Plugin.Instance == null || !Plugin.BotEnabled.Value || !PhotonNetwork.OfflineMode)
-                return;
+                return true;
             var pm = PlayerManager.instance;
             if (pm == null || pm.players == null || pm.players.Count < 2)
-                return;
+                return true;
             if (__instance.currentPlayer == null || __instance.currentPlayer != pm.players[1])
-                return;
+                return true;
+
+            // Bot owns Player 2's character-select slot: never let keyboard Spacebar toggle P2 ready
+            if (GameManager.instance != null && GameManager.instance.isPlaying)
+                return false;
+
             bool isReady = FiCharSelIsReady != null && FiCharSelIsReady.GetValue(__instance) is bool r && r;
             if (isReady)
-                return;
-            float counter = 0.5f;
+                return false;
+
+            float counter = 0f;
             if (FiCharSelCounter != null && FiCharSelCounter.GetValue(__instance) is float f)
                 counter = f;
-            if (counter >= 0.35f)
+            counter += Time.deltaTime;
+            FiCharSelCounter?.SetValue(__instance, counter);
+
+            if (counter >= 0.45f)
             {
+                Plugin.Log?.LogInfo("[AutoJoin] Neural Bot readying up in Character Selection.");
                 MiCharSelReadyUp?.Invoke(__instance, null);
             }
+            return false;
         }
     }
 }

@@ -279,10 +279,9 @@ namespace RoundsNeuralBot
 
         private static float WrapAngle(float a)
         {
+            if (float.IsNaN(a) || float.IsInfinity(a)) return 0f;
             const float twoPi = Mathf.PI * 2f;
-            while (a > Mathf.PI) a -= twoPi;
-            while (a < -Mathf.PI) a += twoPi;
-            return a;
+            return Mathf.Repeat(a + Mathf.PI, twoPi) - Mathf.PI;
         }
     }
 }
