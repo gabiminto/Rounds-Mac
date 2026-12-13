@@ -172,6 +172,7 @@ final class PatcherEngine {
         info.hasRunScript = fm.fileExists(atPath: runScriptURL.path)
         info.hasUnlimitedContinue = fm.fileExists(atPath: pluginsDir.appendingPathComponent("RoundsUnlimitedContinue.dll").path)
         info.hasMacFixes = fm.fileExists(atPath: pluginsDir.appendingPathComponent("RoundsMacFixes.dll").path)
+        info.hasNeuralBot = fm.fileExists(atPath: pluginsDir.appendingPathComponent("RoundsNeuralBot.dll").path)
 
         if let doorstopVer = try? String(contentsOf: gameDir.appendingPathComponent(".doorstop_version"), encoding: .utf8) {
             info.bepInExVersion = "BepInEx 5.4.23.6 (Doorstop \(doorstopVer.trimmingCharacters(in: .whitespacesAndNewlines)))"
@@ -232,6 +233,7 @@ final class PatcherEngine {
 
             try replaceFile(from: continueDll, to: pluginsDir.appendingPathComponent("RoundsUnlimitedContinue.dll"))
             try replaceFile(from: macFixesDll, to: pluginsDir.appendingPathComponent("RoundsMacFixes.dll"))
+            try syncOptionalNeuralBot(pluginsDir: pluginsDir)
 
             // 3. Patch run_bepinex.sh for ROUNDS.app, Metal Display Link fix, and chosen arch
             let runScriptURL = gameDir.appendingPathComponent("run_bepinex.sh")
@@ -303,6 +305,9 @@ final class PatcherEngine {
         guard let gameDir = inspection.gameDirURL, let appURL = inspection.appURL else { return }
         do {
             if fm.fileExists(atPath: gameDir.appendingPathComponent("BepInEx").path) {
+                let pluginsDir = gameDir.appendingPathComponent("BepInEx/plugins")
+                try fm.createDirectory(at: pluginsDir, withIntermediateDirectories: true)
+                try syncOptionalNeuralBot(pluginsDir: pluginsDir)
                 try writeConfigFiles(gameDir: gameDir)
             }
             let runScriptURL = gameDir.appendingPathComponent("run_bepinex.sh")
@@ -607,6 +612,9 @@ final class PatcherEngine {
                 } else if baseName == "RoundsMacFixes" {
                     displayName = "ROUNDS macOS Fixes & Optimizations"
                     desc = "Metal lightmap fix, bullet material-leak fix, slow-mo particle fix, FPS cap, MapManager race fix, and Metal shader fallback."
+                } else if baseName == "RoundsNeuralBot" {
+                    displayName = "ROUNDS Neural Bot (1v1)"
+                    desc = "Optional Local 1v1 AI bot powered by trained PPO v2 neural weights (press F8 in-game to configure or update weights). Auto-disabled online."
                 } else {
                     let manifestURL = folder.appendingPathComponent("manifest.json")
                     if let data = try? Data(contentsOf: manifestURL),
@@ -921,6 +929,24 @@ final class PatcherEngine {
             if let v = parseInt(contText, key: "InitialRoundsToWin") { settings.initialRoundsToWin = v }
             if let v = parseInt(contText, key: "ExtraRoundsPerContinue") { settings.extraRoundsPerContinue = v }
             if let v = parseBool(contText, key: "FixFirstSlotCardFilter") { settings.fixFirstSlotCardFilter = v }
+        }
+        let neuralPath = gameDir.appendingPathComponent("BepInEx/plugins/RoundsNeuralBot.dll").path
+        settings.installNeuralBot = fm.fileExists(atPath: neuralPath)
+    }
+
+    private func syncOptionalNeuralBot(pluginsDir: URL) throws {
+        let dest = pluginsDir.appendingPathComponent("RoundsNeuralBot.dll")
+        let disabledDest = pluginsDir.appendingPathComponent("RoundsNeuralBot.dll.disabled")
+        if settings.installNeuralBot {
+            if let src = payloadFile(bundledName: "RoundsNeuralBot.dll", devRelativePath: "dist/plugins/RoundsNeuralBot.dll") {
+                try replaceFile(from: src, to: dest)
+                if fm.fileExists(atPath: disabledDest.path) {
+                    try? fm.removeItem(at: disabledDest)
+                }
+            }
+        } else {
+            if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
+            if fm.fileExists(atPath: disabledDest.path) { try fm.removeItem(at: disabledDest) }
         }
     }
 

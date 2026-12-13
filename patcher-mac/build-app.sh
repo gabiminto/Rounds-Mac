@@ -171,6 +171,7 @@ rm -f "$ROOT_DIR/dist/AppIcon.icns"
 cp "$ROOT_DIR/.tools/bepinex/BepInEx_macos_universal_5.4.23.6.zip" "$APP_BUNDLE/Contents/Resources/Payloads/"
 cp "$ROOT_DIR/dist/plugins/RoundsUnlimitedContinue.dll" "$APP_BUNDLE/Contents/Resources/Payloads/"
 cp "$ROOT_DIR/dist/plugins/RoundsMacFixes.dll" "$APP_BUNDLE/Contents/Resources/Payloads/"
+cp "$ROOT_DIR/dist/plugins/RoundsNeuralBot.dll" "$APP_BUNDLE/Contents/Resources/Payloads/"
 cp "$ROOT_DIR/dist/RoundsUnlimited-Windows-Installer.zip" "$APP_BUNDLE/Contents/Resources/Payloads/"
 
 cat > "$APP_BUNDLE/Contents/Info.plist" << 'EOF'

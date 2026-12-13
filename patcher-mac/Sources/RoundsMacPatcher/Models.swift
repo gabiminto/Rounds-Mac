@@ -46,6 +46,7 @@ struct GameInspection: Equatable {
     var hasRunScript: Bool = false
     var hasUnlimitedContinue: Bool = false
     var hasMacFixes: Bool = false
+    var hasNeuralBot: Bool = false
     var bepInExVersion: String = "—"
     var architectureMode: String = "arm64 (Native)"
     var lastLogTail: String = ""
@@ -90,6 +91,7 @@ struct PatchSettings: Codable, Equatable {
     var maxVisibleRoundPips: Int = 15
     var compactCardBarThreshold: Int = 8
     var fixFirstSlotCardFilter: Bool = false
+    var installNeuralBot: Bool = false
 
     // macOS Performance & Metal Fixes
     var disableMetalDisplayLink: Bool = true

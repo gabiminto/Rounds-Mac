@@ -665,6 +665,12 @@ private struct OptimizationSheet: View {
                         subtitle: "Fixes vanilla skipping allowMultiple, blacklistedCategories, and lockGunToDefault on the 1st card slot, with a retry cap to prevent stack overflow. Synced from host.",
                         isOn: $engine.settings.fixFirstSlotCardFilter
                     )
+
+                    settingToggle(
+                        "RoundsNeuralBot (1v1 AI Bot)",
+                        subtitle: "Optional Local 1v1 bot powered by our trained PPO v2 human-like neural policy (press F8 in-game to toggle, adjust reaction time, or update weights). Automatically disabled in online rooms.",
+                        isOn: $engine.settings.installNeuralBot
+                    )
                 }
                 .padding(.horizontal, 28)
                 .padding(.vertical, 20)
