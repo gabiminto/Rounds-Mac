@@ -251,7 +251,8 @@ namespace RoundsTraceRecorder
                 if (!ReferenceEquals(mapObj, _cachedMapObj))
                 {
                     _cachedMapObj = mapObj;
-                    string raw = mapObj.name ?? "Unknown";
+                    string sceneName = mm.currentMap.Scene.IsValid() ? mm.currentMap.Scene.name : null;
+                    string raw = !string.IsNullOrEmpty(sceneName) ? sceneName : (mapObj.name ?? "Unknown");
                     if (raw.EndsWith("(Clone)", StringComparison.Ordinal))
                         raw = raw.Substring(0, raw.Length - 7).Trim();
                     _cachedMapName = string.IsNullOrEmpty(raw) ? "Unknown" : raw;
