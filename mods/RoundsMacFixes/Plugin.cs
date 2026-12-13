@@ -33,6 +33,8 @@ namespace RoundsMacFixes
         internal static ConfigEntry<float> RenderScale;
         internal static ConfigEntry<float> GcTimeSliceMs;
         internal static ConfigEntry<bool> FixMacCursorReset;
+        internal static ConfigEntry<bool> ThrottleBackgroundCpu;
+        internal static ConfigEntry<int> BackgroundFPS;
 
         // Metal Lighting & Post-Processing
         internal static ConfigEntry<bool> FixMetalLightmapFormat;
@@ -95,6 +97,18 @@ namespace RoundsMacFixes
                 "FixMacCursorReset",
                 true,
                 "Restore ROUNDS custom crosshair cursor when mouse returns from off-screen or the macOS top title/traffic-light bar.");
+
+            ThrottleBackgroundCpu = Config.Bind(
+                "Display",
+                "ThrottleBackgroundCpu",
+                true,
+                "Throttle frame rate and yield CPU while ROUNDS is unfocused/minimized on macOS to prevent Unity Metal/PhysX 800% CPU spin loops.");
+
+            BackgroundFPS = Config.Bind(
+                "Display",
+                "BackgroundFPS",
+                12,
+                new ConfigDescription("Frame rate cap while unfocused/minimized when ThrottleBackgroundCpu is enabled.", new AcceptableValueRange<int>(5, 30)));
 
             FixMetalLightmapFormat = Config.Bind(
                 "Graphics",
@@ -201,6 +215,7 @@ namespace RoundsMacFixes
 
         private void OnApplicationFocus(bool hasFocus)
         {
+            ApplyDisplayAndGcSettings();
             if (!FixMacCursorReset.Value) return;
             if (!hasFocus)
             {
@@ -218,6 +233,13 @@ namespace RoundsMacFixes
             {
                 _nextEnforceTime = Time.unscaledTime + 2.0f;
                 ApplyDisplayAndGcSettings();
+            }
+
+            if (ThrottleBackgroundCpu != null && ThrottleBackgroundCpu.Value && !Application.isFocused)
+            {
+                // Yield CPU cleanly so Unity 2022 Metal + PhysX worker threads do not busy-spin at ~800% CPU when unfocused.
+                System.Threading.Thread.Sleep(50);
+                return;
             }
 
             if (FixMacCursorReset.Value)
@@ -294,7 +316,8 @@ namespace RoundsMacFixes
                 QualitySettings.vSyncCount = VSyncMode.Value;
             }
 
-            int target = TargetFPS.Value;
+            bool bgThrottle = ThrottleBackgroundCpu != null && ThrottleBackgroundCpu.Value && !Application.isFocused;
+            int target = bgThrottle ? BackgroundFPS.Value : TargetFPS.Value;
             if (target > 0 && Application.targetFrameRate != target)
             {
                 Application.targetFrameRate = target;
