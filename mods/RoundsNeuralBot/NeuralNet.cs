@@ -21,26 +21,39 @@ namespace RoundsNeuralBot
     }
 
     /// <summary>
-    /// Pure C# zero-dependency 2-layer tanh actor-critic MLP (80 -> 96 -> 64 -> 8 + 4 log_std = 14,508 params).
+    /// Pure C# zero-dependency decoupled actor-critic MLP:
+    /// - Actor:  160 -> 128 (tanh) -> 64 (tanh) -> 7 + 4 log_std = 29,323 params
+    /// - Critic: 160 ->  96 (tanh) -> 48 (tanh) -> 1 (linear)     = 20,161 params
+    /// - Total: 49,484 params
     /// Numerically identical to Rust's NeuralPolicy::forward in layer2-arena/src/nn_policy.rs.
     /// </summary>
     public sealed class NeuralNet
     {
-        public const int OBS_DIM = 80;
-        public const int H1_DIM = 96;
-        public const int H2_DIM = 64;
+        public const int BASE_OBS_DIM = 80;
+        public const int OBS_DIM = 160;
         public const int OUT_DIM = 8;
+
+        // Actor dimensions
+        public const int ACTOR_H1_DIM = 128;
+        public const int ACTOR_H2_DIM = 64;
+        public const int ACTOR_OUT_DIM = 7;
         public const int LOG_STD_DIM = 4;
 
-        private const int W1_LEN = OBS_DIM * H1_DIM; // 7,680
-        private const int B1_LEN = H1_DIM;           // 96
-        private const int W2_LEN = H1_DIM * H2_DIM;  // 6,144
-        private const int B2_LEN = H2_DIM;           // 64
-        private const int W3_LEN = H2_DIM * OUT_DIM; // 512
-        private const int B3_LEN = OUT_DIM;          // 8
-        private const int LOG_STD_LEN = LOG_STD_DIM; // 4
+        // Critic dimensions
+        public const int CRITIC_H1_DIM = 96;
+        public const int CRITIC_H2_DIM = 48;
+        public const int CRITIC_OUT_DIM = 1;
 
-        public const int PARAM_COUNT = W1_LEN + B1_LEN + W2_LEN + B2_LEN + W3_LEN + B3_LEN + LOG_STD_LEN; // 14,508
+        // Actor parameter layout
+        private const int W1_LEN = OBS_DIM * ACTOR_H1_DIM;          // 20,480
+        private const int B1_LEN = ACTOR_H1_DIM;                    // 128
+        private const int W2_LEN = ACTOR_H1_DIM * ACTOR_H2_DIM;     // 8,192
+        private const int B2_LEN = ACTOR_H2_DIM;                    // 64
+        private const int W3_LEN = ACTOR_H2_DIM * ACTOR_OUT_DIM;    // 448
+        private const int B3_LEN = ACTOR_OUT_DIM;                   // 7
+        private const int LOG_STD_LEN = LOG_STD_DIM;                // 4
+
+        public const int ACTOR_PARAM_COUNT = W1_LEN + B1_LEN + W2_LEN + B2_LEN + W3_LEN + B3_LEN + LOG_STD_LEN; // 29,323
 
         private const int W1_OFF = 0;
         private const int B1_OFF = W1_OFF + W1_LEN;
@@ -50,14 +63,34 @@ namespace RoundsNeuralBot
         private const int B3_OFF = W3_OFF + W3_LEN;
         private const int LOG_STD_OFF = B3_OFF + B3_LEN;
 
+        // Critic parameter layout (immediately follows Actor)
+        private const int CW1_LEN = OBS_DIM * CRITIC_H1_DIM;        // 15,360
+        private const int CB1_LEN = CRITIC_H1_DIM;                  // 96
+        private const int CW2_LEN = CRITIC_H1_DIM * CRITIC_H2_DIM;  // 4,608
+        private const int CB2_LEN = CRITIC_H2_DIM;                  // 48
+        private const int CW3_LEN = CRITIC_H2_DIM * CRITIC_OUT_DIM; // 48
+        private const int CB3_LEN = CRITIC_OUT_DIM;                 // 1
+
+        public const int CRITIC_PARAM_COUNT = CW1_LEN + CB1_LEN + CW2_LEN + CB2_LEN + CW3_LEN + CB3_LEN; // 20,161
+        public const int PARAM_COUNT = ACTOR_PARAM_COUNT + CRITIC_PARAM_COUNT; // 49,484
+
+        private const int CW1_OFF = ACTOR_PARAM_COUNT;
+        private const int CB1_OFF = CW1_OFF + CW1_LEN;
+        private const int CW2_OFF = CB1_OFF + CB1_LEN;
+        private const int CB2_OFF = CW2_OFF + CW2_LEN;
+        private const int CW3_OFF = CB2_OFF + CB2_LEN;
+        private const int CB3_OFF = CW3_OFF + CW3_LEN;
+
         private const float LOGIT_CLAMP = 12.0f;
 
         public NeuralCheckpointData Metadata { get; }
         public bool IsFallback { get; }
 
         private readonly float[] _weights;
-        private readonly float[] _h1 = new float[H1_DIM];
-        private readonly float[] _h2 = new float[H2_DIM];
+        private readonly float[] _actorH1 = new float[ACTOR_H1_DIM];
+        private readonly float[] _actorH2 = new float[ACTOR_H2_DIM];
+        private readonly float[] _criticH1 = new float[CRITIC_H1_DIM];
+        private readonly float[] _criticH2 = new float[CRITIC_H2_DIM];
 
         private NeuralNet(NeuralCheckpointData meta, float[] weights, bool isFallback)
         {
@@ -72,7 +105,7 @@ namespace RoundsNeuralBot
             {
                 Generation = 0,
                 CheckpointId = "fallback-untrained",
-                Arch = new[] { OBS_DIM, H1_DIM, H2_DIM, OUT_DIM },
+                Arch = new[] { OBS_DIM, ACTOR_H1_DIM, ACTOR_H2_DIM, ACTOR_OUT_DIM },
                 Elo = 1000.0,
                 HoldoutWinRate = 0.0,
                 MatchesPlayed = 0
@@ -127,9 +160,9 @@ namespace RoundsNeuralBot
                     return null;
                 }
 
-                if (meta.Arch[0] != OBS_DIM || meta.Arch[1] != H1_DIM || meta.Arch[2] != H2_DIM || meta.Arch[3] != OUT_DIM)
+                if (meta.Arch[0] != OBS_DIM || meta.Arch[1] != ACTOR_H1_DIM || meta.Arch[2] != ACTOR_H2_DIM || meta.Arch[3] != ACTOR_OUT_DIM)
                 {
-                    error = $"Unsupported checkpoint arch [{string.Join(",", meta.Arch)}], expected [{OBS_DIM},{H1_DIM},{H2_DIM},{OUT_DIM}].";
+                    error = $"Unsupported checkpoint arch [{string.Join(",", meta.Arch)}], expected [{OBS_DIM},{ACTOR_H1_DIM},{ACTOR_H2_DIM},{ACTOR_OUT_DIM}].";
                     return null;
                 }
 
@@ -186,8 +219,8 @@ namespace RoundsNeuralBot
         /// <summary>
         /// Zero-allocation deterministic forward pass matching Rust NeuralPolicy::forward:
         /// - out[0..4]: continuous Gaussian means (tanh in [-1, 1]) -> [move_x, aim_lead_norm, remote_dx, remote_dy]
-        /// - out[4..7]: discrete Bernoulli logits (clamped [-12, 12]) -> [jump, shoot, block]
-        /// - out[7]: scalar value head (tanh in [-1, 1])
+        /// - out[4..7]: discrete Bernoulli probabilities (sigmoid(clamped logit) in (0, 1)) -> [jump, shoot, block]
+        /// - out[7]: scalar value head (linear critic output)
         /// </summary>
         public float[] Forward(float[] obs, float[] outBuf = null)
         {
@@ -196,10 +229,12 @@ namespace RoundsNeuralBot
 
             float[] output = outBuf ?? new float[OUT_DIM];
             float[] w = _weights;
-            float[] h1 = _h1;
-            float[] h2 = _h2;
 
-            for (int j = 0; j < H1_DIM; j++)
+            // Actor MLP: 160 -> 128 (tanh) -> 64 (tanh) -> 7
+            float[] ah1 = _actorH1;
+            float[] ah2 = _actorH2;
+
+            for (int j = 0; j < ACTOR_H1_DIM; j++)
             {
                 float acc = w[B1_OFF + j];
                 int row = W1_OFF + j * OBS_DIM;
@@ -207,30 +242,30 @@ namespace RoundsNeuralBot
                 {
                     acc += w[row + i] * obs[i];
                 }
-                h1[j] = (float)Math.Tanh(acc);
+                ah1[j] = (float)Math.Tanh(acc);
             }
 
-            for (int j = 0; j < H2_DIM; j++)
+            for (int j = 0; j < ACTOR_H2_DIM; j++)
             {
                 float acc = w[B2_OFF + j];
-                int row = W2_OFF + j * H1_DIM;
-                for (int i = 0; i < H1_DIM; i++)
+                int row = W2_OFF + j * ACTOR_H1_DIM;
+                for (int i = 0; i < ACTOR_H1_DIM; i++)
                 {
-                    acc += w[row + i] * h1[i];
+                    acc += w[row + i] * ah1[i];
                 }
-                h2[j] = (float)Math.Tanh(acc);
+                ah2[j] = (float)Math.Tanh(acc);
             }
 
-            for (int j = 0; j < OUT_DIM; j++)
+            for (int j = 0; j < ACTOR_OUT_DIM; j++)
             {
                 float acc = w[B3_OFF + j];
-                int row = W3_OFF + j * H2_DIM;
-                for (int i = 0; i < H2_DIM; i++)
+                int row = W3_OFF + j * ACTOR_H2_DIM;
+                for (int i = 0; i < ACTOR_H2_DIM; i++)
                 {
-                    acc += w[row + i] * h2[i];
+                    acc += w[row + i] * ah2[i];
                 }
 
-                if (j < 4 || j == 7)
+                if (j < 4)
                 {
                     output[j] = (float)Math.Tanh(acc);
                 }
@@ -238,9 +273,42 @@ namespace RoundsNeuralBot
                 {
                     if (acc < -LOGIT_CLAMP) acc = -LOGIT_CLAMP;
                     else if (acc > LOGIT_CLAMP) acc = LOGIT_CLAMP;
-                    output[j] = acc;
+                    output[j] = 1f / (1f + (float)Math.Exp(-acc));
                 }
             }
+
+            // Critic MLP: 160 -> 96 (tanh) -> 48 (tanh) -> 1 (linear)
+            float[] ch1 = _criticH1;
+            float[] ch2 = _criticH2;
+
+            for (int j = 0; j < CRITIC_H1_DIM; j++)
+            {
+                float acc = w[CB1_OFF + j];
+                int row = CW1_OFF + j * OBS_DIM;
+                for (int i = 0; i < OBS_DIM; i++)
+                {
+                    acc += w[row + i] * obs[i];
+                }
+                ch1[j] = (float)Math.Tanh(acc);
+            }
+
+            for (int j = 0; j < CRITIC_H2_DIM; j++)
+            {
+                float acc = w[CB2_OFF + j];
+                int row = CW2_OFF + j * CRITIC_H1_DIM;
+                for (int i = 0; i < CRITIC_H1_DIM; i++)
+                {
+                    acc += w[row + i] * ch1[i];
+                }
+                ch2[j] = (float)Math.Tanh(acc);
+            }
+
+            float vAcc = w[CB3_OFF];
+            for (int i = 0; i < CRITIC_H2_DIM; i++)
+            {
+                vAcc += w[CW3_OFF + i] * ch2[i];
+            }
+            output[7] = vAcc;
 
             return output;
         }
@@ -254,9 +322,9 @@ namespace RoundsNeuralBot
             aimLeadNorm = o[1];
             remoteDx = o[2];
             remoteDy = o[3];
-            wantJump = o[4] > 0f;
-            wantShoot = o[5] > 0f;
-            wantBlock = o[6] > 0f;
+            wantJump = o[4] > 0.5f;
+            wantShoot = o[5] > 0.5f;
+            wantBlock = o[6] > 0.5f;
             value = o[7];
         }
     }

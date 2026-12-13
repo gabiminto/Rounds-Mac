@@ -85,7 +85,7 @@ namespace RoundsNeuralBot
         public RoundsObsExtractor()
         {
             for (int i = 0; i < RING_SIZE; i++)
-                _ring[i] = new float[NeuralNet.OBS_DIM];
+                _ring[i] = new float[NeuralNet.BASE_OBS_DIM];
         }
 
         public void Reset()
@@ -148,7 +148,7 @@ namespace RoundsNeuralBot
                 for (int k = 0; k < RING_SIZE; k++)
                 {
                     if (k != (_writeTick & (RING_SIZE - 1)))
-                        Array.Copy(dst, _ring[k], NeuralNet.OBS_DIM);
+                        Array.Copy(dst, _ring[k], NeuralNet.BASE_OBS_DIM);
                 }
                 _primed = true;
             }
@@ -170,7 +170,7 @@ namespace RoundsNeuralBot
 
         private void ExtractInto(Player bot, Player opp, float roundElapsedSecs, float[] obs)
         {
-            Array.Clear(obs, 0, NeuralNet.OBS_DIM);
+            Array.Clear(obs, 0, NeuralNet.BASE_OBS_DIM);
 
             CharacterData pd = bot.data;
             CharacterData od = opp.data;

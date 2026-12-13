@@ -29,6 +29,9 @@ namespace RoundsNeuralBot
 
         private readonly RoundsObsExtractor _extractor = new RoundsObsExtractor();
         private readonly float[] _outBuf = new float[NeuralNet.OUT_DIM];
+        private readonly float[] _prevDelayedObs = new float[NeuralNet.BASE_OBS_DIM];
+        private readonly float[] _obs160 = new float[NeuralNet.OBS_DIM];
+        private bool _hasPrevObs;
         private readonly System.Random _rng = new System.Random();
 
         // Accumulators for 60 Hz obs capture & 15 Hz neural decisions
@@ -63,6 +66,8 @@ namespace RoundsNeuralBot
         public void ResetRound()
         {
             _extractor.Reset();
+            Array.Clear(_prevDelayedObs, 0, NeuralNet.BASE_OBS_DIM);
+            _hasPrevObs = false;
             _obsAccum = 0f;
             _decisionAccum = 0f;
             _roundElapsed = 0f;
@@ -154,8 +159,16 @@ namespace RoundsNeuralBot
                 int delayTicks = GetReactionDelayTicks(preset);
                 float[] delayedObs = _extractor.GetDelayedObs(delayTicks);
 
+                Array.Copy(delayedObs, 0, _obs160, 0, NeuralNet.BASE_OBS_DIM);
+                for (int k = 0; k < NeuralNet.BASE_OBS_DIM; k++)
+                {
+                    _obs160[NeuralNet.BASE_OBS_DIM + k] = _hasPrevObs ? (delayedObs[k] - _prevDelayedObs[k]) : 0f;
+                }
+                Array.Copy(delayedObs, 0, _prevDelayedObs, 0, NeuralNet.BASE_OBS_DIM);
+                _hasPrevObs = true;
+
                 net.ActDeterministic(
-                    delayedObs,
+                    _obs160,
                     _outBuf,
                     out float moveX,
                     out float aimLeadNorm,
