@@ -461,49 +461,7 @@ private struct ModsSheet: View {
 
             HairlineDivider()
 
-            // Optional Bundled Mods (toggleable directly from the Mods page)
-            HStack(alignment: .top, spacing: 14) {
-                Toggle("", isOn: Binding(
-                    get: { engine.settings.installNeuralBot },
-                    set: { newVal in
-                        engine.settings.installNeuralBot = newVal
-                        if engine.inspection.health != .missing {
-                            engine.applySettingsNow()
-                        }
-                    }
-                ))
-                .toggleStyle(.switch)
-                .labelsHidden()
-                .disabled(engine.inspection.health == .missing)
-                .padding(.top, 2)
-
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 8) {
-                        Text("RoundsNeuralBot (1v1 AI Bot)")
-                            .font(StudioFonts.bodySemibold(13.5))
-                            .foregroundStyle(StudioPalette.ink)
-                        Text("ALPHA · OPTIONAL")
-                            .font(StudioFonts.mono(10))
-                            .foregroundStyle(StudioPalette.good)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(StudioPalette.good.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
-                    }
-                    Text("Local 1v1 human-like PPO v2 bot with smart synergy drafting. Press F8 in-game to toggle, adjust reaction time, or pull the latest trained weights. Disabled automatically in online rooms.")
-                        .font(StudioFonts.body(12))
-                        .foregroundStyle(StudioPalette.mutedInk)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                Spacer()
-            }
-            .padding(.horizontal, 28)
-            .padding(.vertical, 14)
-            .background(StudioPalette.insetWell.opacity(0.45))
-
-            HairlineDivider()
-
-            if engine.installedMods.isEmpty {
+            if engine.installedMods.isEmpty && engine.inspection.health != .patched {
                 VStack(spacing: 10) {
                     Image(systemName: "puzzlepiece.extension")
                         .font(.system(size: 28, weight: .light))
@@ -521,15 +479,66 @@ private struct ModsSheet: View {
             } else {
                 ScrollView {
                     LazyVStack(spacing: 0) {
-                        ForEach(engine.installedMods) { mod in
+                        ForEach(engine.installedMods.filter { $0.fileURL.deletingPathExtension().lastPathComponent != "RoundsNeuralBot" && $0.fileURL.lastPathComponent != "RoundsNeuralBot.dll.disabled" }) { mod in
                             modRow(mod)
                             HairlineDivider()
                         }
+
+                        optionalNeuralBotRow()
+                        HairlineDivider()
                     }
                     .padding(.bottom, 40)
                 }
             }
         }
+    }
+
+    private func optionalNeuralBotRow() -> some View {
+        let isInstalled = engine.installedMods.contains {
+            $0.fileURL.lastPathComponent == "RoundsNeuralBot.dll" && $0.isEnabled
+        }
+        return HStack(alignment: .top, spacing: 14) {
+            Toggle("", isOn: Binding(
+                get: { isInstalled || engine.settings.installNeuralBot },
+                set: { newVal in
+                    engine.settings.installNeuralBot = newVal
+                    engine.applySettingsNow()
+                }
+            ))
+            .toggleStyle(.switch)
+            .labelsHidden()
+            .controlSize(.small)
+            .disabled(engine.inspection.health == .missing)
+            .padding(.top, 2)
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    Text("RoundsNeuralBot")
+                        .font(StudioFonts.bodySemibold(13.5))
+                        .foregroundStyle((isInstalled || engine.settings.installNeuralBot) ? StudioPalette.ink : StudioPalette.mutedInk)
+
+                    Text("ALPHA")
+                        .font(StudioFonts.tag(10))
+                        .foregroundStyle(StudioPalette.good)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(StudioPalette.good.opacity(0.12), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+
+                    Text("OPTIONAL")
+                        .font(StudioFonts.tag(10))
+                        .foregroundStyle(StudioPalette.mutedInk)
+                }
+
+                Text("Local 1v1 human-like PPO v2 AI bot with smart synergy card drafting. Press F8 in-game to toggle, adjust reaction time, or pull the latest trained weights. Disabled in online rooms.")
+                    .font(StudioFonts.body(12))
+                    .foregroundStyle(StudioPalette.mutedInk)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Spacer()
+        }
+        .padding(.horizontal, 28)
+        .padding(.vertical, 14)
     }
 
     private func modRow(_ mod: InstalledMod) -> some View {
