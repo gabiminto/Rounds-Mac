@@ -11,20 +11,38 @@ working-game/
 *.tar.gz
 *.dmg
 
-# Build artifacts
+# Build artifacts (C#, Swift, Rust, Python)
 **/bin/
 **/obj/
+**/target/
 **/.build/
 DerivedData/
 dist/
 *.xcarchive
+@(_DebugSymbolsIntermediatePath*
+__pycache__/
+*.pyc
+.venv/
+
+# Training state, checkpoints, keys & runtime logs
+*.key
+*.log
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+trainer_state.json
+tools/synergy-sim/data/checkpoints/
+tools/synergy-sim/data/checkpoints_*/
+tools/synergy-sim/data/replays/
 
 # Bounce orchestration & local helper scripts
 .opencode-orch/
 gh.sh
 
-# macOS junk
+# OS junk
 .DS_Store
 ._*
 .Spotlight-V100
 .Trashes
+Thumbs.db
+Desktop.ini
