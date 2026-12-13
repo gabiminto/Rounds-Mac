@@ -95,6 +95,14 @@ struct ContentView: View {
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 Button {
+                    engine.checkForUpdates()
+                } label: {
+                    Label("Check for Updates", systemImage: "arrow.down.circle")
+                }
+                .disabled(engine.updateState == .checking || engine.updateState == .downloading)
+                .help("Check GitHub Releases for a newer version of ROUNDS Mac Patcher & mods")
+
+                Button {
                     engine.refreshInspection()
                 } label: {
                     Label("Refresh", systemImage: "arrow.clockwise")
@@ -192,6 +200,49 @@ private struct OverviewSheet: View {
                 .padding(.horizontal, 28)
                 .padding(.top, 24)
                 .padding(.bottom, 20)
+
+                if case let .available(version, notes, _, pageURL) = engine.updateState {
+                    HairlineDivider()
+                    HStack(alignment: .center, spacing: 14) {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(StudioPalette.warn)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Update v\(version) Available")
+                                .font(StudioFonts.bodySemibold(13))
+                                .foregroundStyle(StudioPalette.ink)
+                            Text(notes.isEmpty ? "A newer release of ROUNDS Mac Patcher & mods is available. Existing BepInEx .cfg settings are preserved." : notes.components(separatedBy: .newlines).first ?? "")
+                                .font(StudioFonts.body(11.5))
+                                .foregroundStyle(StudioPalette.mutedInk)
+                                .lineLimit(2)
+                        }
+                        Spacer()
+                        Button("Release Notes") {
+                            NSWorkspace.shared.open(pageURL)
+                        }
+                        .buttonStyle(SecondaryStudioButtonStyle())
+                        Button("Download & Update") {
+                            engine.downloadAndApplyUpdate()
+                        }
+                        .buttonStyle(DitheredPrimaryButtonStyle())
+                    }
+                    .padding(.horizontal, 28)
+                    .padding(.vertical, 12)
+                    .background(StudioPalette.warn.opacity(0.08))
+                } else if engine.updateState == .checking || engine.updateState == .downloading {
+                    HairlineDivider()
+                    HStack(spacing: 10) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text(engine.updateState == .checking ? "Checking GitHub for updates..." : "Downloading update...")
+                            .font(StudioFonts.body(12))
+                            .foregroundStyle(StudioPalette.mutedInk)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 28)
+                    .padding(.vertical, 10)
+                    .background(StudioPalette.insetWell.opacity(0.45))
+                }
 
                 HairlineDivider()
 
@@ -608,6 +659,12 @@ private struct OptimizationSheet: View {
                             .monospacedDigit()
                             .frame(width: 110, alignment: .trailing)
                     }
+
+                    settingToggle(
+                        "Fix Slot-1 Card Filter Bug",
+                        subtitle: "Fixes vanilla skipping allowMultiple, blacklistedCategories, and lockGunToDefault on the 1st card slot, with a retry cap to prevent stack overflow. Synced from host.",
+                        isOn: $engine.settings.fixFirstSlotCardFilter
+                    )
                 }
                 .padding(.horizontal, 28)
                 .padding(.vertical, 20)

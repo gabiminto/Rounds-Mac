@@ -17,6 +17,11 @@ final class PatcherEngine {
     var statusBanner: String?
     var statusIsError: Bool = false
     var isDragTargeted: Bool = false
+    var updateState: UpdateCheckState = .idle
+
+    var appVersion: String {
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.1.0"
+    }
 
     private let fm = FileManager.default
     private let savedAppPathKey = "RoundsMacPatcher.SavedAppPath"
@@ -378,6 +383,9 @@ final class PatcherEngine {
         [UI]
         MaxVisibleRoundPips = \(settings.maxVisibleRoundPips)
         CompactCardBarThreshold = \(settings.compactCardBarThreshold)
+
+        [Stability]
+        FixFirstSlotCardFilter = \(settings.fixFirstSlotCardFilter ? "true" : "false")
         """
         try continueCfg.write(
             to: cfgDir.appendingPathComponent("com.roundsmac.rounds.unlimitedcontinue.cfg"),
@@ -671,6 +679,9 @@ final class PatcherEngine {
                 [UI]
                 MaxVisibleRoundPips = \(settings.maxVisibleRoundPips)
                 CompactCardBarThreshold = \(settings.compactCardBarThreshold)
+
+                [Stability]
+                FixFirstSlotCardFilter = \(settings.fixFirstSlotCardFilter ? "true" : "false")
                 """
                 try cfg.write(to: cfgURL, atomically: true, encoding: .utf8)
 
@@ -729,6 +740,166 @@ final class PatcherEngine {
         }
     }
 
+    // MARK: - GitHub Release Updater
+
+    func checkForUpdates() {
+        guard updateState != .checking && updateState != .downloading else { return }
+        updateState = .checking
+        log("Checking GitHub releases for updates (current v\(appVersion))...", isError: false)
+
+        Task {
+            do {
+                guard let url = URL(string: "https://api.github.com/repos/gabiminto/Rounds-Mac/releases/latest") else { return }
+                var req = URLRequest(url: url)
+                req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+                req.setValue("RoundsMacPatcher/\(appVersion)", forHTTPHeaderField: "User-Agent")
+                req.timeoutInterval = 15
+
+                let (data, response) = try await URLSession.shared.data(for: req)
+                if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                    throw NSError(domain: "UpdateChecker", code: http.statusCode, userInfo: [
+                        NSLocalizedDescriptionKey: "GitHub API returned HTTP \(http.statusCode)."
+                    ])
+                }
+
+                let release = try JSONDecoder().decode(GitHubLatestRelease.self, from: data)
+                let latestVer = Self.normalizeVersion(release.tag_name)
+                let currentVer = Self.normalizeVersion(appVersion)
+
+                if Self.isVersion(latestVer, newerThan: currentVer) {
+                    let macAsset = release.assets.first { asset in
+                        let lower = asset.name.lowercased()
+                        return lower.hasSuffix(".zip") && (lower.contains("mac") || lower.contains("patcher"))
+                    }
+                    let dlURL = macAsset.flatMap { URL(string: $0.browser_download_url) }
+                    let pageURL = URL(string: release.html_url) ?? URL(string: "https://github.com/gabiminto/Rounds-Mac/releases/latest")!
+                    let notes = (release.body ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    updateState = .available(version: latestVer, notes: notes, downloadURL: dlURL, pageURL: pageURL)
+                    setBanner("Update available: v\(latestVer) (you have v\(currentVer)). Existing BepInEx .cfg files are preserved.", isError: false)
+                } else {
+                    updateState = .upToDate(current: currentVer, latest: latestVer)
+                    setBanner("RoundsMacPatcher is up to date (v\(currentVer); latest release is v\(latestVer)).", isError: false)
+                }
+            } catch {
+                updateState = .failed(error.localizedDescription)
+                setBanner("Update check failed: \(error.localizedDescription)", isError: true)
+            }
+        }
+    }
+
+    func downloadAndApplyUpdate() {
+        guard case let .available(version, _, downloadURL, pageURL) = updateState else { return }
+        guard let dlURL = downloadURL else {
+            NSWorkspace.shared.open(pageURL)
+            return
+        }
+
+        updateState = .downloading
+        log("Downloading RoundsMacPatcher v\(version)...", isError: false)
+
+        Task {
+            do {
+                var req = URLRequest(url: dlURL)
+                req.setValue("RoundsMacPatcher/\(appVersion)", forHTTPHeaderField: "User-Agent")
+                req.timeoutInterval = 120
+
+                let (tempZip, response) = try await URLSession.shared.download(for: req)
+                if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                    throw NSError(domain: "UpdateChecker", code: http.statusCode, userInfo: [
+                        NSLocalizedDescriptionKey: "Download failed with HTTP \(http.statusCode)."
+                    ])
+                }
+
+                let stageDir = fm.temporaryDirectory.appendingPathComponent("rounds-update-\(UUID().uuidString)")
+                try fm.createDirectory(at: stageDir, withIntermediateDirectories: true)
+                let stagedZip = stageDir.appendingPathComponent("RoundsMacPatcher-macOS.zip")
+                try fm.moveItem(at: tempZip, to: stagedZip)
+
+                try runProcess("/usr/bin/ditto", arguments: ["-xk", stagedZip.path, stageDir.path])
+
+                guard let newApp = findAppBundle(in: stageDir) else {
+                    throw NSError(domain: "UpdateChecker", code: 2, userInfo: [
+                        NSLocalizedDescriptionKey: "Downloaded archive did not contain RoundsMacPatcher.app."
+                    ])
+                }
+
+                let currentBundleURL = Bundle.main.bundleURL
+                let canReplaceInPlace = currentBundleURL.pathExtension == "app"
+                    && fm.isWritableFile(atPath: currentBundleURL.deletingLastPathComponent().path)
+
+                if canReplaceInPlace {
+                    // Replace app bundle cleanly after exit and relaunch; BepInEx .cfg files in ROUNDS are untouched.
+                    let scriptURL = stageDir.appendingPathComponent("apply-update.sh")
+                    let pid = ProcessInfo.processInfo.processIdentifier
+                    let script = """
+                    #!/bin/sh
+                    while kill -0 \(pid) 2>/dev/null; do sleep 0.2; done
+                    rm -rf "\(currentBundleURL.path)"
+                    ditto "\(newApp.path)" "\(currentBundleURL.path)"
+                    xattr -cr "\(currentBundleURL.path)" 2>/dev/null || true
+                    open "\(currentBundleURL.path)"
+                    rm -rf "\(stageDir.path)"
+                    """
+                    try script.write(to: scriptURL, atomically: true, encoding: .utf8)
+                    try runProcess("/bin/chmod", arguments: ["+x", scriptURL.path])
+
+                    let proc = Process()
+                    proc.executableURL = URL(fileURLWithPath: "/bin/sh")
+                    proc.arguments = [scriptURL.path]
+                    try proc.run()
+
+                    setBanner("Applying update v\(version) and relaunching (BepInEx .cfg settings preserved)...", isError: false)
+                    try? await Task.sleep(nanoseconds: 300_000_000)
+                    NSApp.terminate(nil)
+                } else {
+                    let downloads = fm.urls(for: .downloadsDirectory, in: .userDomainMask).first ?? fm.homeDirectoryForCurrentUser
+                    let destApp = downloads.appendingPathComponent("RoundsMacPatcher-v\(version).app")
+                    if fm.fileExists(atPath: destApp.path) {
+                        try fm.removeItem(at: destApp)
+                    }
+                    try runProcess("/usr/bin/ditto", arguments: [newApp.path, destApp.path])
+                    _ = try? runProcess("/usr/bin/xattr", arguments: ["-cr", destApp.path])
+                    try? fm.removeItem(at: stageDir)
+                    updateState = .idle
+                    NSWorkspace.shared.activateFileViewerSelecting([destApp])
+                    setBanner("Downloaded v\(version) to Downloads/\(destApp.lastPathComponent). Existing BepInEx .cfg files are preserved.", isError: false)
+                }
+            } catch {
+                updateState = .failed(error.localizedDescription)
+                setBanner("Update download failed: \(error.localizedDescription)", isError: true)
+            }
+        }
+    }
+
+    private func findAppBundle(in dir: URL) -> URL? {
+        if let items = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
+            if let direct = items.first(where: { $0.pathExtension == "app" }) {
+                return direct
+            }
+        }
+        return nil
+    }
+
+    private static func normalizeVersion(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.hasPrefix("v") || s.hasPrefix("V") {
+            s.removeFirst()
+        }
+        return s
+    }
+
+    private static func isVersion(_ lhs: String, newerThan rhs: String) -> Bool {
+        let a = lhs.split(separator: ".").map { Int($0.prefix { $0.isNumber }) ?? 0 }
+        let b = rhs.split(separator: ".").map { Int($0.prefix { $0.isNumber }) ?? 0 }
+        let n = max(a.count, b.count)
+        for i in 0..<n {
+            let av = i < a.count ? a[i] : 0
+            let bv = i < b.count ? b[i] : 0
+            if av != bv { return av > bv }
+        }
+        return false
+    }
+
     // MARK: - Persistence & Process Helpers
 
     private func loadSavedSettings() {
@@ -749,7 +920,23 @@ final class PatcherEngine {
         if let contText = try? String(contentsOf: cfgDir.appendingPathComponent("com.roundsmac.rounds.unlimitedcontinue.cfg"), encoding: .utf8) {
             if let v = parseInt(contText, key: "InitialRoundsToWin") { settings.initialRoundsToWin = v }
             if let v = parseInt(contText, key: "ExtraRoundsPerContinue") { settings.extraRoundsPerContinue = v }
+            if let v = parseBool(contText, key: "FixFirstSlotCardFilter") { settings.fixFirstSlotCardFilter = v }
         }
+    }
+
+    private func parseBool(_ text: String, key: String) -> Bool? {
+        for line in text.components(separatedBy: .newlines) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("\(key)") {
+                let parts = trimmed.split(separator: "=", maxSplits: 1)
+                if parts.count == 2 {
+                    let val = parts[1].trimmingCharacters(in: .whitespaces).lowercased()
+                    if val == "true" { return true }
+                    if val == "false" { return false }
+                }
+            }
+        }
+        return nil
     }
 
     private func parseInt(_ text: String, key: String) -> Int? {

@@ -89,6 +89,7 @@ struct PatchSettings: Codable, Equatable {
     var onlineSyncTimeoutSeconds: Int = 20
     var maxVisibleRoundPips: Int = 15
     var compactCardBarThreshold: Int = 8
+    var fixFirstSlotCardFilter: Bool = false
 
     // macOS Performance & Metal Fixes
     var disableMetalDisplayLink: Bool = true
@@ -117,4 +118,26 @@ struct ActivityEntry: Identifiable, Equatable {
     let timestamp: Date
     let message: String
     let isError: Bool
+}
+
+struct GitHubReleaseAsset: Codable {
+    let name: String
+    let browser_download_url: String
+}
+
+struct GitHubLatestRelease: Codable {
+    let tag_name: String
+    let name: String?
+    let body: String?
+    let html_url: String
+    let assets: [GitHubReleaseAsset]
+}
+
+enum UpdateCheckState: Equatable {
+    case idle
+    case checking
+    case upToDate(current: String, latest: String)
+    case available(version: String, notes: String, downloadURL: URL?, pageURL: URL)
+    case downloading
+    case failed(String)
 }
