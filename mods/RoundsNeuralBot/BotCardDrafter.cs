@@ -268,6 +268,13 @@ namespace RoundsNeuralBot
             return 0;
         }
 
+        private static bool IsCardSelectedVisual(GameObject cardObj)
+        {
+            if (cardObj == null) return true;
+            CardVisuals visuals = cardObj.GetComponentInChildren<CardVisuals>();
+            return visuals == null || visuals.isSelected;
+        }
+
         private void AddAdjacentPath(int fromIdx, int toIdx, int top1, int top2, bool fast, float finalDwell = -1f)
         {
             if (fromIdx == toIdx)
@@ -288,11 +295,11 @@ namespace RoundsNeuralBot
                 if (isFinal && finalDwell > 0f)
                     dwell = finalDwell;
                 else if (isFinal)
-                    dwell = interesting ? RandRange(0.28f, 0.45f) : RandRange(0.20f, 0.32f);
+                    dwell = interesting ? RandRange(0.30f, 0.46f) : RandRange(0.24f, 0.34f);
                 else if (interesting)
-                    dwell = fast ? RandRange(0.14f, 0.22f) : RandRange(0.24f, 0.38f);
+                    dwell = fast ? RandRange(0.23f, 0.29f) : RandRange(0.26f, 0.40f);
                 else
-                    dwell = fast ? RandRange(0.10f, 0.16f) : RandRange(0.15f, 0.24f);
+                    dwell = fast ? RandRange(0.22f, 0.26f) : RandRange(0.23f, 0.30f);
 
                 _plan.Add(new HoverStep { Index = cur, Dwell = dwell });
             }
@@ -338,12 +345,13 @@ namespace RoundsNeuralBot
                     case ScanStyle.QuickSweep:
                         if (isLast)
                         {
-                            // Pause at the right edge after rapid key-spamming to read the revealed hand
-                            dwell = RandRange(0.38f, 0.65f);
+                            // Pause at the right edge after sweeping to read the revealed hand
+                            dwell = RandRange(0.40f, 0.65f);
                         }
                         else
                         {
-                            dwell = RandRange(0.08f, 0.15f);
+                            // Stay just above CardChoice's 0.20s counter gate so every card flips cleanly
+                            dwell = RandRange(0.22f, 0.28f);
                         }
                         break;
 
@@ -351,23 +359,23 @@ namespace RoundsNeuralBot
                         if (!isLast && isContender && !hesitated)
                         {
                             hesitated = true;
-                            dwell = RandRange(0.38f, 0.62f);
+                            dwell = RandRange(0.40f, 0.65f);
                         }
                         else if (!isLast && isContender)
                         {
-                            dwell = RandRange(0.24f, 0.38f);
+                            dwell = RandRange(0.26f, 0.40f);
                         }
                         else
                         {
-                            dwell = RandRange(0.16f, 0.28f);
+                            dwell = RandRange(0.22f, 0.32f);
                         }
                         break;
 
                     default: // MeasuredScan
                         if (isContender)
-                            dwell = RandRange(0.26f, 0.42f);
+                            dwell = RandRange(0.30f, 0.46f);
                         else
-                            dwell = RandRange(0.18f, 0.32f);
+                            dwell = RandRange(0.24f, 0.36f);
                         break;
                 }
 
@@ -507,7 +515,9 @@ namespace RoundsNeuralBot
                 }
 
                 _stepElapsed += dt;
-                if (_stepElapsed >= _plan[_stepCursor].Dwell)
+                float requiredDwell = _plan[_stepCursor].Dwell;
+                bool visualReady = IsCardSelectedVisual(spawned[targetIdx]) || _stepElapsed >= requiredDwell + 0.35f;
+                if (_stepElapsed >= requiredDwell && visualReady)
                 {
                     _stepElapsed = 0f;
                     _stepCursor++;
