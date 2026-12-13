@@ -197,8 +197,12 @@ namespace RoundsNeuralBot
         private readonly System.Random _rng = new System.Random();
 
         private bool _waitingToPick;
+        private int _lastSpawnCount;
+        private float _stableTimer;
         private float _pickTimer;
         private float _pickDelay;
+        private float _scanTimer;
+        private int _scanIdx;
         private int _chosenIndex = -1;
         private bool _highlighted;
 
@@ -207,7 +211,11 @@ namespace RoundsNeuralBot
         public void Reset()
         {
             _waitingToPick = false;
+            _lastSpawnCount = 0;
+            _stableTimer = 0f;
             _pickTimer = 0f;
+            _scanTimer = 0f;
+            _scanIdx = 0;
             _chosenIndex = -1;
             _highlighted = false;
         }
@@ -224,30 +232,52 @@ namespace RoundsNeuralBot
             var spawned = FiSpawnedCards?.GetValue(cc) as List<GameObject>;
             if (spawned == null || spawned.Count == 0)
             {
+                _lastSpawnCount = 0;
+                _stableTimer = 0f;
                 return;
             }
 
+            // ROUNDS spawns the 5 draft cards one by one (~0.1s stagger).
+            // Wait until all 5 cards are spawned (or count stays stable for 0.55s) before scoring!
             if (!_waitingToPick)
             {
+                if (spawned.Count != _lastSpawnCount)
+                {
+                    _lastSpawnCount = spawned.Count;
+                    _stableTimer = 0f;
+                    return;
+                }
+                _stableTimer += dt;
+                bool ready = spawned.Count >= 5 ? _stableTimer >= 0.25f : _stableTimer >= 0.65f;
+                if (!ready)
+                    return;
+
                 _waitingToPick = true;
                 _pickTimer = 0f;
-                _pickDelay = 1.2f + (float)_rng.NextDouble() * 0.6f; // 1.2 - 1.8s human reading time
+                _scanTimer = 0f;
+                _scanIdx = 0;
+                _pickDelay = 1.25f + (float)_rng.NextDouble() * 0.55f; // 1.25 - 1.80s human reading time
                 _highlighted = false;
                 _chosenIndex = ChooseCardIndex(spawned, bot, mode, synergyDb);
                 return;
             }
 
             _pickTimer += dt;
+            _scanTimer += dt;
 
-            // Highlight chosen card ~0.35s before confirming so the human player sees the bot hover it
-            if (!_highlighted && _pickTimer >= _pickDelay - 0.35f && _chosenIndex >= 0 && _chosenIndex < spawned.Count)
+            // Visually browse across cards while "reading" before settling on _chosenIndex
+            if (!_highlighted && _pickTimer < _pickDelay - 0.40f && _scanTimer >= 0.24f && spawned.Count > 1)
+            {
+                _scanTimer = 0f;
+                _scanIdx = (_scanIdx + 1) % spawned.Count;
+                try { FiCurrentlySelectedCard?.SetValue(cc, _scanIdx); } catch { }
+            }
+
+            // Land on chosen card ~0.40s before confirming so the player sees the bot hover it
+            if (!_highlighted && _pickTimer >= _pickDelay - 0.40f && _chosenIndex >= 0 && _chosenIndex < spawned.Count)
             {
                 _highlighted = true;
-                try
-                {
-                    FiCurrentlySelectedCard?.SetValue(cc, _chosenIndex);
-                }
-                catch { /* non-fatal visual polish */ }
+                try { FiCurrentlySelectedCard?.SetValue(cc, _chosenIndex); } catch { }
             }
 
             if (_pickTimer >= _pickDelay)
@@ -257,7 +287,7 @@ namespace RoundsNeuralBot
                     GameObject cardObj = spawned[_chosenIndex];
                     CardInfo info = cardObj.GetComponent<CardInfo>();
                     string cardName = info != null ? (info.CardName ?? cardObj.name) : cardObj.name;
-                    Plugin.Log?.LogInfo($"[Draft] Bot picking '{cardName}' (index {_chosenIndex}, mode={mode})");
+                    Plugin.Log?.LogInfo($"[Draft] Bot picking '{cardName}' (index {_chosenIndex}/{spawned.Count}, mode={mode})");
                     cc.Pick(cardObj, true);
                 }
                 Reset();
