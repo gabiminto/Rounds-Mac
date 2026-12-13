@@ -9,6 +9,7 @@ OUT_ZIP="$ROOT_DIR/dist/RoundsUnlimited-Windows-Installer.zip"
 BEPINEX_WIN_ZIP="$ROOT_DIR/.tools/bepinex/BepInEx_win_x64_5.4.23.6.zip"
 MOD_DLL="$ROOT_DIR/dist/plugins/RoundsUnlimitedContinue.dll"
 NEURAL_BOT_DLL="$ROOT_DIR/dist/plugins/RoundsNeuralBot.dll"
+TRACE_RECORDER_DLL="$ROOT_DIR/dist/plugins/RoundsTraceRecorder.dll"
 
 if [[ ! -f "$BEPINEX_WIN_ZIP" ]]; then
   echo "Error: Missing $BEPINEX_WIN_ZIP" >&2
@@ -29,6 +30,9 @@ cp "$BEPINEX_WIN_ZIP" "$STAGE_DIR/payload/BepInEx_win_x64.zip"
 cp "$MOD_DLL" "$STAGE_DIR/payload/RoundsUnlimitedContinue.dll"
 if [[ -f "$NEURAL_BOT_DLL" ]]; then
   cp "$NEURAL_BOT_DLL" "$STAGE_DIR/payload/RoundsNeuralBot.dll"
+fi
+if [[ -f "$TRACE_RECORDER_DLL" ]]; then
+  cp "$TRACE_RECORDER_DLL" "$STAGE_DIR/payload/RoundsTraceRecorder.dll"
 fi
 
 cat > "$STAGE_DIR/payload/com.roundsmac.rounds.unlimitedcontinue.cfg" << 'CFG_EOF'

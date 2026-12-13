@@ -50,11 +50,16 @@ namespace RoundsNeuralBot
         private static readonly FieldInfo FiCharGroundMask =
             typeof(CharacterData).GetField("groundMask", BindingFlags.Instance | BindingFlags.NonPublic);
 
+        // Calibrated 1:1 ROUNDS world-unit arena constants matching layer2-arena
+        public const float ARENA_W = 71.12f;
+        public const float ARENA_H = 40.0f;
+        public const float RAYCAST_MAX = 24.0f;
+
         // Cached arena bounds in Unity world coordinates
-        public float ArenaWidth { get; private set; } = 36f;
-        public float ArenaHeight { get; private set; } = 20f;
-        public float ArenaMinX { get; private set; } = -18f;
-        public float ArenaMaxY { get; private set; } = 10f;
+        public float ArenaWidth { get; private set; } = ARENA_W;
+        public float ArenaHeight { get; private set; } = ARENA_H;
+        public float ArenaMinX { get; private set; } = -ARENA_W * 0.5f;
+        public float ArenaMaxY { get; private set; } = ARENA_H * 0.5f;
 
         // Cached projectile scan (throttled to avoid FindObjectsOfType every sub-step if needed)
         private ProjectileHit[] _cachedProjectiles = Array.Empty<ProjectileHit>();
@@ -107,10 +112,10 @@ namespace RoundsNeuralBot
             }
             else
             {
-                ArenaWidth = 36f;
-                ArenaHeight = 20f;
-                ArenaMinX = -18f;
-                ArenaMaxY = 10f;
+                ArenaWidth = ARENA_W;
+                ArenaHeight = ARENA_H;
+                ArenaMinX = -ARENA_W * 0.5f;
+                ArenaMaxY = ARENA_H * 0.5f;
             }
         }
 
@@ -210,7 +215,7 @@ namespace RoundsNeuralBot
             obs[12] = Clamp(dy / ArenaHeight, -1f, 1f);
             obs[13] = Clamp((oVel.x - pVel.x) / 30f, -1.5f, 1.5f);
             obs[14] = Clamp((oVel.y - pVel.y) / 40f, -1.5f, 1.5f);
-            obs[15] = Clamp(dist / 36f, 0f, 1.5f);
+            obs[15] = Clamp(dist / 72f, 0f, 1.5f);
             obs[16] = hasLos ? 1f : 0f;
             float oMaxHp = Mathf.Max(od.MaxHealth, 1f);
             obs[17] = Clamp(od.health / oMaxHp, 0f, 1f);
@@ -286,8 +291,8 @@ namespace RoundsNeuralBot
                 Vector2 bPos = UnityToSimPos(bl.transform.position);
                 Vector2 bVel = UnityToSimVec(GetBulletVelocity(bl, out _));
                 int baseIdx = 20 + k * 5;
-                obs[baseIdx] = Clamp((bPos.x - pPos.x) / 18f, -1.5f, 1.5f);
-                obs[baseIdx + 1] = Clamp((bPos.y - pPos.y) / 12f, -1.5f, 1.5f);
+                obs[baseIdx] = Clamp((bPos.x - pPos.x) / 36f, -1.5f, 1.5f);
+                obs[baseIdx + 1] = Clamp((bPos.y - pPos.y) / 22f, -1.5f, 1.5f);
                 obs[baseIdx + 2] = Clamp((bVel.x - pVel.x) / 60f, -1.5f, 1.5f);
                 obs[baseIdx + 3] = Clamp((bVel.y - pVel.y) / 60f, -1.5f, 1.5f);
                 bool guided = oppFlags.HasHoming || oppFlags.HasRemote;
@@ -298,8 +303,8 @@ namespace RoundsNeuralBot
             {
                 Vector2 bPos = UnityToSimPos(bestRemote.transform.position);
                 GetBulletVelocity(bestRemote, out float distTravelled);
-                obs[35] = Clamp((bPos.x - pPos.x) / 18f, -1.5f, 1.5f);
-                obs[36] = Clamp((bPos.y - pPos.y) / 12f, -1.5f, 1.5f);
+                obs[35] = Clamp((bPos.x - pPos.x) / 36f, -1.5f, 1.5f);
+                obs[36] = Clamp((bPos.y - pPos.y) / 22f, -1.5f, 1.5f);
                 obs[37] = Clamp(distTravelled / 40f, 0f, 1.5f);
             }
 
@@ -307,14 +312,14 @@ namespace RoundsNeuralBot
             float oobD = Mathf.Min(
                 Mathf.Min(pPos.x - 0.5f, (ArenaWidth - 0.5f) - pPos.x),
                 Mathf.Min(pPos.y - 0.5f, (ArenaHeight - 0.5f) - pPos.y));
-            obs[38] = Clamp(oobD / 10f, 0f, 1f);
+            obs[38] = Clamp(oobD / 20f, 0f, 1f);
 
             Vector2 botUnityPos = bot.transform.position;
             for (int k = 0; k < 4; k++)
             {
                 var (rx, ry) = CardinalSimDirs[k];
-                float d = CastTerrainRay(botUnityPos, new Vector2(rx, -ry), 12f, wallMask);
-                obs[39 + k] = Clamp(d / 12f, 0f, 1f);
+                float d = CastTerrainRay(botUnityPos, new Vector2(rx, -ry), RAYCAST_MAX, wallMask);
+                obs[39 + k] = Clamp(d / RAYCAST_MAX, 0f, 1f);
             }
 
             // Self build flags (43..55)
@@ -328,12 +333,12 @@ namespace RoundsNeuralBot
             // Opponent build threat flags (56..68)
             WriteBuildFlags(obs, 56, oppFlags);
 
-            // Diagonal terrain/cover raycasts up to 12 units (68..72)
+            // Diagonal terrain/cover raycasts up to 24 units (68..72)
             for (int k = 0; k < 4; k++)
             {
                 var (rx, ry) = DiagSimDirs[k];
-                float d = CastTerrainRay(botUnityPos, new Vector2(rx, -ry), 12f, wallMask);
-                obs[68 + k] = Clamp(d / 12f, 0f, 1f);
+                float d = CastTerrainRay(botUnityPos, new Vector2(rx, -ry), RAYCAST_MAX, wallMask);
+                obs[68 + k] = Clamp(d / RAYCAST_MAX, 0f, 1f);
             }
 
             // Incoming bullet threat & aim-alignment features (72..76)
@@ -372,14 +377,14 @@ namespace RoundsNeuralBot
             obs[77] = Clamp(sAim.y, -1f, 1f);
 
             Vector2 oppUnityPos = opp.transform.position;
-            float oppWallD = 12f;
+            float oppWallD = RAYCAST_MAX;
             for (int k = 0; k < 4; k++)
             {
                 var (rx, ry) = CardinalSimDirs[k];
-                float d = CastTerrainRay(oppUnityPos, new Vector2(rx, -ry), 12f, wallMask);
+                float d = CastTerrainRay(oppUnityPos, new Vector2(rx, -ry), RAYCAST_MAX, wallMask);
                 if (d < oppWallD) oppWallD = d;
             }
-            obs[78] = Clamp(oppWallD / 12f, 0f, 1f);
+            obs[78] = Clamp(oppWallD / RAYCAST_MAX, 0f, 1f);
             obs[79] = Clamp(roundElapsedSecs / 25f, 0f, 1f);
         }
 

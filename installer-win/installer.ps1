@@ -29,7 +29,8 @@ $ScriptDir   = Split-Path -Parent $MyInvocation.MyCommand.Path
 $PayloadDir  = Join-Path $ScriptDir "payload"
 $BepInExZip  = Join-Path $PayloadDir "BepInEx_win_x64.zip"
 $ModDll       = Join-Path $PayloadDir "RoundsUnlimitedContinue.dll"
-$NeuralBotDll = Join-Path $PayloadDir "RoundsNeuralBot.dll"
+$NeuralBotDll     = Join-Path $PayloadDir "RoundsNeuralBot.dll"
+$TraceRecorderDll = Join-Path $PayloadDir "RoundsTraceRecorder.dll"
 $DefaultCfg  = Join-Path $PayloadDir "com.roundsmac.rounds.unlimitedcontinue.cfg"
 
 #region Core Helpers (Steam Detection, Config Read/Write, Version Compare, GitHub Update)
@@ -109,6 +110,7 @@ function Read-ModConfigFile([string]$CfgPath) {
         FixMovingPlatformHitboxes  = $true
         FixFirstSlotCardFilter     = $false
         InstallNeuralBot           = $false
+        InstallTraceRecorder       = $false
     }
 
     if (-not $CfgPath -or -not (Test-Path -LiteralPath $CfgPath)) {
@@ -667,6 +669,21 @@ function Invoke-GitHubReleaseCheck([string]$Repo, [string]$CurrentVer) {
                                 <CheckBox x:Name="ChkNeuralBot" Grid.Column="1" Style="{StaticResource PillToggle}" IsChecked="False"/>
                             </Grid>
                         </Border>
+
+                        <!-- RoundsTraceRecorder (60 Hz Trace Recorder) optional toggle -->
+                        <Border BorderBrush="#262B35" BorderThickness="0,1,0,0" Padding="0,8,0,2">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" Margin="0,0,14,0">
+                                    <TextBlock Text="RoundsTraceRecorder (60 Hz Trace Recorder)" FontSize="13" FontWeight="Medium" Foreground="#ECE7DC"/>
+                                    <TextBlock Text="Optional zero-overhead 60 Hz Golden Trace recorder for simulator validation (press F9 in-game to toggle; flushes JSONL asynchronously at round end)." FontSize="11.5" Foreground="#9A9892" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                                </StackPanel>
+                                <CheckBox x:Name="ChkTraceRecorder" Grid.Column="1" Style="{StaticResource PillToggle}" IsChecked="False"/>
+                            </Grid>
+                        </Border>
                     </StackPanel>
                 </ScrollViewer>
             </Grid>
@@ -731,7 +748,8 @@ $txtExtraRounds  = $window.FindName("TxtExtraRounds")
 $btnExtraPlus    = $window.FindName("BtnExtraPlus")
 $chkOfferRematch = $window.FindName("ChkOfferRematch")
 $chkFixSlot1     = $window.FindName("ChkFixSlot1")
-$chkNeuralBot    = $window.FindName("ChkNeuralBot")
+$chkNeuralBot     = $window.FindName("ChkNeuralBot")
+$chkTraceRecorder = $window.FindName("ChkTraceRecorder")
 $btnInstall      = $window.FindName("BtnInstall")
 $btnLaunch       = $window.FindName("BtnLaunch")
 $btnUninstall    = $window.FindName("BtnUninstall")
@@ -760,7 +778,8 @@ function Apply-SettingsToUI([hashtable]$Cfg) {
     $txtExtraRounds.Text       = [string]$Cfg.ExtraRoundsPerContinue
     $chkOfferRematch.IsChecked = [bool]$Cfg.OfferRematchOnDecline
     $chkFixSlot1.IsChecked     = [bool]$Cfg.FixFirstSlotCardFilter
-    $chkNeuralBot.IsChecked    = [bool]$Cfg.InstallNeuralBot
+    $chkNeuralBot.IsChecked     = [bool]$Cfg.InstallNeuralBot
+    $chkTraceRecorder.IsChecked = [bool]$Cfg.InstallTraceRecorder
 }
 
 function Read-SettingsFromUI {
@@ -780,6 +799,7 @@ function Read-SettingsFromUI {
     $script:CurrentSettings.OfferRematchOnDecline  = [bool]$chkOfferRematch.IsChecked
     $script:CurrentSettings.FixFirstSlotCardFilter = [bool]$chkFixSlot1.IsChecked
     $script:CurrentSettings.InstallNeuralBot       = [bool]$chkNeuralBot.IsChecked
+    $script:CurrentSettings.InstallTraceRecorder   = [bool]$chkTraceRecorder.IsChecked
     return $script:CurrentSettings
 }
 
@@ -840,6 +860,7 @@ function Refresh-Status {
             $script:CurrentSettings = Read-ModConfigFile $existingCfg
         }
         $script:CurrentSettings.InstallNeuralBot = Test-Path -LiteralPath (Join-Path $dir "BepInEx\plugins\RoundsNeuralBot.dll")
+        $script:CurrentSettings.InstallTraceRecorder = Test-Path -LiteralPath (Join-Path $dir "BepInEx\plugins\RoundsTraceRecorder.dll")
         Apply-SettingsToUI $script:CurrentSettings
         $script:LastLoadedGameDir = $dir
         if (Test-Path -LiteralPath $existingCfg) {
@@ -899,7 +920,16 @@ $btnSaveConfig.Add_Click({
         } elseif (Test-Path -LiteralPath $botDest) {
             Remove-Item -LiteralPath $botDest -Force
         }
-        Append-Log "Saved settings (Initial=$($cfg.InitialRoundsToWin), +$($cfg.ExtraRoundsPerContinue)/continue, FixSlot1=$($cfg.FixFirstSlotCardFilter), NeuralBot=$($cfg.InstallNeuralBot))."
+        $traceDest = Join-Path $pluginsDir "RoundsTraceRecorder.dll"
+        if ($cfg.InstallTraceRecorder) {
+            if (Test-Path -LiteralPath $TraceRecorderDll) {
+                New-Item -ItemType Directory -Path $pluginsDir -Force | Out-Null
+                Copy-Item -LiteralPath $TraceRecorderDll -Destination $traceDest -Force
+            }
+        } elseif (Test-Path -LiteralPath $traceDest) {
+            Remove-Item -LiteralPath $traceDest -Force
+        }
+        Append-Log "Saved settings (Initial=$($cfg.InitialRoundsToWin), +$($cfg.ExtraRoundsPerContinue)/continue, FixSlot1=$($cfg.FixFirstSlotCardFilter), NeuralBot=$($cfg.InstallNeuralBot), TraceRecorder=$($cfg.InstallTraceRecorder))."
     } catch {
         Append-Log "ERROR saving config: $($_.Exception.Message)"
         [System.Windows.MessageBox]::Show("Failed saving settings: $($_.Exception.Message)", "Error", "OK", "Error") | Out-Null
@@ -948,8 +978,14 @@ $btnInstall.Add_Click({
         } elseif ((-not $cfg.InstallNeuralBot) -and (Test-Path -LiteralPath $botDest)) {
             Remove-Item -LiteralPath $botDest -Force
         }
+        $traceDest = Join-Path $pluginsDir "RoundsTraceRecorder.dll"
+        if ($cfg.InstallTraceRecorder -and (Test-Path -LiteralPath $TraceRecorderDll)) {
+            Copy-Item -LiteralPath $TraceRecorderDll -Destination $traceDest -Force
+        } elseif ((-not $cfg.InstallTraceRecorder) -and (Test-Path -LiteralPath $traceDest)) {
+            Remove-Item -LiteralPath $traceDest -Force
+        }
         Write-ModConfig $dir $cfg
-        Append-Log "Installed RoundsUnlimitedContinue.dll (Initial=$($cfg.InitialRoundsToWin), +$($cfg.ExtraRoundsPerContinue)/continue, FixSlot1=$($cfg.FixFirstSlotCardFilter), NeuralBot=$($cfg.InstallNeuralBot))."
+        Append-Log "Installed RoundsUnlimitedContinue.dll (Initial=$($cfg.InitialRoundsToWin), +$($cfg.ExtraRoundsPerContinue)/continue, FixSlot1=$($cfg.FixFirstSlotCardFilter), NeuralBot=$($cfg.InstallNeuralBot), TraceRecorder=$($cfg.InstallTraceRecorder))."
         Append-Log "Done! Launch ROUNDS through Steam (stay on normal public branch 1.1.2)."
         Refresh-Status
         [System.Windows.MessageBox]::Show("Installed successfully! Launch ROUNDS normally through Steam (stay on the default branch, no beta downgrade needed).", "Installed", "OK", "Information") | Out-Null
@@ -1043,7 +1079,8 @@ $btnApplyUpdate.Add_Click({
         if (Test-Path -LiteralPath $nested) { $srcRoot = $nested }
 
         $newDll = Join-Path $srcRoot "payload\RoundsUnlimitedContinue.dll"
-        $newBot = Join-Path $srcRoot "payload\RoundsNeuralBot.dll"
+        $newBot   = Join-Path $srcRoot "payload\RoundsNeuralBot.dll"
+        $newTrace = Join-Path $srcRoot "payload\RoundsTraceRecorder.dll"
         $newBep = Join-Path $srcRoot "payload\BepInEx_win_x64.zip"
         $newPs1 = Join-Path $srcRoot "installer.ps1"
         $newBat = Join-Path $srcRoot "Install-RoundsMod.bat"
@@ -1055,6 +1092,10 @@ $btnApplyUpdate.Add_Click({
         if (Test-Path -LiteralPath $newBot) {
             if (-not (Test-Path -LiteralPath $PayloadDir)) { New-Item -ItemType Directory -Path $PayloadDir -Force | Out-Null }
             Copy-Item -LiteralPath $newBot -Destination $NeuralBotDll -Force
+        }
+        if (Test-Path -LiteralPath $newTrace) {
+            if (-not (Test-Path -LiteralPath $PayloadDir)) { New-Item -ItemType Directory -Path $PayloadDir -Force | Out-Null }
+            Copy-Item -LiteralPath $newTrace -Destination $TraceRecorderDll -Force
         }
         if (Test-Path -LiteralPath $newBep) {
             Copy-Item -LiteralPath $newBep -Destination $BepInExZip -Force
@@ -1076,6 +1117,11 @@ $btnApplyUpdate.Add_Click({
             if ((Test-Path -LiteralPath $botDest) -and (Test-Path -LiteralPath $NeuralBotDll)) {
                 Copy-Item -LiteralPath $NeuralBotDll -Destination $botDest -Force
                 Append-Log "Updated $botDest."
+            }
+            $traceDest = Join-Path $pluginsDir "RoundsTraceRecorder.dll"
+            if ((Test-Path -LiteralPath $traceDest) -and (Test-Path -LiteralPath $TraceRecorderDll)) {
+                Copy-Item -LiteralPath $TraceRecorderDll -Destination $traceDest -Force
+                Append-Log "Updated $traceDest."
             }
         }
 

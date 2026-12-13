@@ -479,12 +479,20 @@ private struct ModsSheet: View {
             } else {
                 ScrollView {
                     LazyVStack(spacing: 0) {
-                        ForEach(engine.installedMods.filter { $0.fileURL.deletingPathExtension().lastPathComponent != "RoundsNeuralBot" && $0.fileURL.lastPathComponent != "RoundsNeuralBot.dll.disabled" }) { mod in
+                        ForEach(engine.installedMods.filter {
+                            let base = $0.fileURL.deletingPathExtension().lastPathComponent
+                            let name = $0.fileURL.lastPathComponent
+                            return base != "RoundsNeuralBot" && name != "RoundsNeuralBot.dll.disabled"
+                                && base != "RoundsTraceRecorder" && name != "RoundsTraceRecorder.dll.disabled"
+                        }) { mod in
                             modRow(mod)
                             HairlineDivider()
                         }
 
                         optionalNeuralBotRow()
+                        HairlineDivider()
+
+                        optionalTraceRecorderRow()
                         HairlineDivider()
                     }
                     .padding(.bottom, 40)
@@ -530,6 +538,54 @@ private struct ModsSheet: View {
                 }
 
                 Text("Local 1v1 human-like PPO v2 AI bot with smart synergy card drafting. Press F8 in-game to toggle, adjust reaction time, or pull the latest trained weights. Disabled in online rooms.")
+                    .font(StudioFonts.body(12))
+                    .foregroundStyle(StudioPalette.mutedInk)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Spacer()
+        }
+        .padding(.horizontal, 28)
+        .padding(.vertical, 14)
+    }
+
+    private func optionalTraceRecorderRow() -> some View {
+        let isInstalled = engine.installedMods.contains {
+            $0.fileURL.lastPathComponent == "RoundsTraceRecorder.dll" && $0.isEnabled
+        }
+        return HStack(alignment: .top, spacing: 14) {
+            Toggle("", isOn: Binding(
+                get: { isInstalled || engine.settings.installTraceRecorder },
+                set: { newVal in
+                    engine.settings.installTraceRecorder = newVal
+                    engine.applySettingsNow()
+                }
+            ))
+            .toggleStyle(.switch)
+            .labelsHidden()
+            .controlSize(.small)
+            .disabled(engine.inspection.health == .missing)
+            .padding(.top, 2)
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    Text("RoundsTraceRecorder")
+                        .font(StudioFonts.bodySemibold(13.5))
+                        .foregroundStyle((isInstalled || engine.settings.installTraceRecorder) ? StudioPalette.ink : StudioPalette.mutedInk)
+
+                    Text("ALPHA")
+                        .font(StudioFonts.tag(10))
+                        .foregroundStyle(StudioPalette.good)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(StudioPalette.good.opacity(0.12), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+
+                    Text("OPTIONAL")
+                        .font(StudioFonts.tag(10))
+                        .foregroundStyle(StudioPalette.mutedInk)
+                }
+
+                Text("Zero-overhead 60 Hz Golden Trace recorder for measuring simulator accuracy. Press F9 in-game to toggle recording; flushes JSONL asynchronously on a background thread at round end.")
                     .font(StudioFonts.body(12))
                     .foregroundStyle(StudioPalette.mutedInk)
                     .fixedSize(horizontal: false, vertical: true)

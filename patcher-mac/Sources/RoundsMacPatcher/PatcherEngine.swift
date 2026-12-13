@@ -173,6 +173,7 @@ final class PatcherEngine {
         info.hasUnlimitedContinue = fm.fileExists(atPath: pluginsDir.appendingPathComponent("RoundsUnlimitedContinue.dll").path)
         info.hasMacFixes = fm.fileExists(atPath: pluginsDir.appendingPathComponent("RoundsMacFixes.dll").path)
         info.hasNeuralBot = fm.fileExists(atPath: pluginsDir.appendingPathComponent("RoundsNeuralBot.dll").path)
+        info.hasTraceRecorder = fm.fileExists(atPath: pluginsDir.appendingPathComponent("RoundsTraceRecorder.dll").path)
 
         if let doorstopVer = try? String(contentsOf: gameDir.appendingPathComponent(".doorstop_version"), encoding: .utf8) {
             info.bepInExVersion = "BepInEx 5.4.23.6 (Doorstop \(doorstopVer.trimmingCharacters(in: .whitespacesAndNewlines)))"
@@ -234,6 +235,7 @@ final class PatcherEngine {
             try replaceFile(from: continueDll, to: pluginsDir.appendingPathComponent("RoundsUnlimitedContinue.dll"))
             try replaceFile(from: macFixesDll, to: pluginsDir.appendingPathComponent("RoundsMacFixes.dll"))
             try syncOptionalNeuralBot(pluginsDir: pluginsDir)
+            try syncOptionalTraceRecorder(pluginsDir: pluginsDir)
 
             // 3. Patch run_bepinex.sh for ROUNDS.app, Metal Display Link fix, and chosen arch
             let runScriptURL = gameDir.appendingPathComponent("run_bepinex.sh")
@@ -308,6 +310,7 @@ final class PatcherEngine {
                 let pluginsDir = gameDir.appendingPathComponent("BepInEx/plugins")
                 try fm.createDirectory(at: pluginsDir, withIntermediateDirectories: true)
                 try syncOptionalNeuralBot(pluginsDir: pluginsDir)
+                try syncOptionalTraceRecorder(pluginsDir: pluginsDir)
                 try writeConfigFiles(gameDir: gameDir)
             }
             let runScriptURL = gameDir.appendingPathComponent("run_bepinex.sh")
@@ -615,6 +618,9 @@ final class PatcherEngine {
                 } else if baseName == "RoundsNeuralBot" {
                     displayName = "ROUNDS Neural Bot (1v1)"
                     desc = "Optional Local 1v1 AI bot powered by trained PPO v2 neural weights (press F8 in-game to configure or update weights). Auto-disabled online."
+                } else if baseName == "RoundsTraceRecorder" {
+                    displayName = "ROUNDS Trace Recorder"
+                    desc = "Optional zero-overhead 60 Hz Golden Trace recorder (press F9 in-game to toggle; saves JSONL traces asynchronously at round end)."
                 } else {
                     let manifestURL = folder.appendingPathComponent("manifest.json")
                     if let data = try? Data(contentsOf: manifestURL),
@@ -932,6 +938,8 @@ final class PatcherEngine {
         }
         let neuralPath = gameDir.appendingPathComponent("BepInEx/plugins/RoundsNeuralBot.dll").path
         settings.installNeuralBot = fm.fileExists(atPath: neuralPath)
+        let tracePath = gameDir.appendingPathComponent("BepInEx/plugins/RoundsTraceRecorder.dll").path
+        settings.installTraceRecorder = fm.fileExists(atPath: tracePath)
     }
 
     private func syncOptionalNeuralBot(pluginsDir: URL) throws {
@@ -939,6 +947,22 @@ final class PatcherEngine {
         let disabledDest = pluginsDir.appendingPathComponent("RoundsNeuralBot.dll.disabled")
         if settings.installNeuralBot {
             if let src = payloadFile(bundledName: "RoundsNeuralBot.dll", devRelativePath: "dist/plugins/RoundsNeuralBot.dll") {
+                try replaceFile(from: src, to: dest)
+                if fm.fileExists(atPath: disabledDest.path) {
+                    try? fm.removeItem(at: disabledDest)
+                }
+            }
+        } else {
+            if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
+            if fm.fileExists(atPath: disabledDest.path) { try fm.removeItem(at: disabledDest) }
+        }
+    }
+
+    private func syncOptionalTraceRecorder(pluginsDir: URL) throws {
+        let dest = pluginsDir.appendingPathComponent("RoundsTraceRecorder.dll")
+        let disabledDest = pluginsDir.appendingPathComponent("RoundsTraceRecorder.dll.disabled")
+        if settings.installTraceRecorder {
+            if let src = payloadFile(bundledName: "RoundsTraceRecorder.dll", devRelativePath: "dist/plugins/RoundsTraceRecorder.dll") {
                 try replaceFile(from: src, to: dest)
                 if fm.fileExists(atPath: disabledDest.path) {
                     try? fm.removeItem(at: disabledDest)

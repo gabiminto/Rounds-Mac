@@ -47,6 +47,7 @@ struct GameInspection: Equatable {
     var hasUnlimitedContinue: Bool = false
     var hasMacFixes: Bool = false
     var hasNeuralBot: Bool = false
+    var hasTraceRecorder: Bool = false
     var bepInExVersion: String = "—"
     var architectureMode: String = "arm64 (Native)"
     var lastLogTail: String = ""
@@ -92,6 +93,7 @@ struct PatchSettings: Codable, Equatable {
     var compactCardBarThreshold: Int = 8
     var fixFirstSlotCardFilter: Bool = false
     var installNeuralBot: Bool = false
+    var installTraceRecorder: Bool = false
 
     // macOS Performance & Metal Fixes
     var disableMetalDisplayLink: Bool = true
