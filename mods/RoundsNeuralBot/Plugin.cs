@@ -409,5 +409,68 @@ namespace RoundsNeuralBot
             Plugin.Instance?.Motor.ResetRound();
             Plugin.Instance?.Drafter.Reset();
         }
+
+        private static float _p1JoinedAt = -1f;
+        private static float _nextAutoJoinAt = 0f;
+
+        private static readonly System.Reflection.FieldInfo FiPlayersCanJoin =
+            typeof(PlayerAssigner).GetField("playersCanJoin", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public);
+        private static readonly System.Reflection.MethodInfo MiCreatePlayer =
+            typeof(PlayerAssigner).GetMethod("CreatePlayer", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
+        private static readonly System.Reflection.FieldInfo FiCharSelCounter =
+            typeof(CharacterSelectionInstance).GetField("counter", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public);
+        private static readonly System.Reflection.FieldInfo FiCharSelIsReady =
+            typeof(CharacterSelectionInstance).GetField("isReady", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public);
+        private static readonly System.Reflection.MethodInfo MiCharSelReadyUp =
+            typeof(CharacterSelectionInstance).GetMethod("ReadyUp", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
+
+        [HarmonyPatch(typeof(PlayerAssigner), "LateUpdate")]
+        [HarmonyPostfix]
+        private static void PlayerAssigner_LateUpdate_Postfix(PlayerAssigner __instance)
+        {
+            if (Plugin.Instance == null || !Plugin.BotEnabled.Value || !PhotonNetwork.OfflineMode)
+            {
+                _p1JoinedAt = -1f;
+                return;
+            }
+            bool canJoin = FiPlayersCanJoin != null && FiPlayersCanJoin.GetValue(__instance) is bool b && b;
+            if (!canJoin || __instance.players == null || __instance.players.Count != 1)
+            {
+                _p1JoinedAt = -1f;
+                return;
+            }
+            float now = Time.unscaledTime;
+            if (_p1JoinedAt < 0f)
+                _p1JoinedAt = now;
+            if (now - _p1JoinedAt >= 0.35f && now >= _nextAutoJoinAt)
+            {
+                _nextAutoJoinAt = now + 1.5f;
+                _p1JoinedAt = -1f;
+                MiCreatePlayer?.Invoke(__instance, new object[] { null, false });
+            }
+        }
+
+        [HarmonyPatch(typeof(CharacterSelectionInstance), "Update")]
+        [HarmonyPostfix]
+        private static void CharacterSelectionInstance_Update_Postfix(CharacterSelectionInstance __instance)
+        {
+            if (Plugin.Instance == null || !Plugin.BotEnabled.Value || !PhotonNetwork.OfflineMode)
+                return;
+            var pm = PlayerManager.instance;
+            if (pm == null || pm.players == null || pm.players.Count < 2)
+                return;
+            if (__instance.currentPlayer == null || __instance.currentPlayer != pm.players[1])
+                return;
+            bool isReady = FiCharSelIsReady != null && FiCharSelIsReady.GetValue(__instance) is bool r && r;
+            if (isReady)
+                return;
+            float counter = 0.5f;
+            if (FiCharSelCounter != null && FiCharSelCounter.GetValue(__instance) is float f)
+                counter = f;
+            if (counter >= 0.35f)
+            {
+                MiCharSelReadyUp?.Invoke(__instance, null);
+            }
+        }
     }
 }
