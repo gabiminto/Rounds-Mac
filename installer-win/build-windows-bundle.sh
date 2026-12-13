@@ -27,7 +27,7 @@ cp "$WIN_DIR/README.txt" "$STAGE_DIR/"
 cp "$BEPINEX_WIN_ZIP" "$STAGE_DIR/payload/BepInEx_win_x64.zip"
 cp "$MOD_DLL" "$STAGE_DIR/payload/RoundsUnlimitedContinue.dll"
 
-cat > "$STAGE_DIR/payload/com.roundsmac.rounds.unlimitedcontinue.cfg" << 'EOF'
+cat > "$STAGE_DIR/payload/com.roundsmac.rounds.unlimitedcontinue.cfg" << 'CFG_EOF'
 [Continue]
 Enabled = true
 InitialRoundsToWin = 5
@@ -38,7 +38,10 @@ OnlineSyncTimeoutSeconds = 20
 [UI]
 MaxVisibleRoundPips = 15
 CompactCardBarThreshold = 8
-EOF
+
+[Stability]
+FixFirstSlotCardFilter = false
+CFG_EOF
 
 (cd "$(dirname "$STAGE_DIR")" && zip -qr "$OUT_ZIP" "$(basename "$STAGE_DIR")")
 rm -rf "$(dirname "$STAGE_DIR")"

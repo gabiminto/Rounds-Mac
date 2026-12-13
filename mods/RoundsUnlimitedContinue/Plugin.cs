@@ -23,7 +23,7 @@ namespace RoundsUnlimitedContinue
     {
         public const string PluginGuid = "com.roundsmac.rounds.unlimitedcontinue";
         public const string PluginName = "ROUNDS Unlimited Continue";
-        public const string PluginVersion = "1.1.1";
+        public const string PluginVersion = "1.2.0";
 
         internal static ManualLogSource Log;
         private Harmony _harmony;
@@ -37,6 +37,16 @@ namespace RoundsUnlimitedContinue
         internal static ConfigEntry<int> CompactCardBarThreshold;
         internal static ConfigEntry<bool> FixClientLevelPhaseThrough;
         internal static ConfigEntry<bool> FixMovingPlatformHitboxes;
+        internal static ConfigEntry<bool> FixFirstSlotCardFilter;
+
+        /// <summary>
+        /// Public dependency hook for external mods (e.g., Card Rebalance) that require the Slot-1 card filter fix.
+        /// Effective local state is FixFirstSlotCardFilter.Value || RequireFirstSlotCardFilter.
+        /// </summary>
+        public static bool RequireFirstSlotCardFilter { get; set; }
+
+        public static bool IsFirstSlotCardFilterLocallyEnabled =>
+            (FixFirstSlotCardFilter != null && FixFirstSlotCardFilter.Value) || RequireFirstSlotCardFilter;
 
         private void Awake()
         {
@@ -99,6 +109,12 @@ namespace RoundsUnlimitedContinue
                 true,
                 "Keep Physics2D.autoSyncTransforms enabled for Update-driven platforms, activate late/stalled PhotonMapObject hitboxes, and resolve deep-overlap moving platform collisions.");
 
+            FixFirstSlotCardFilter = Config.Bind(
+                "Stability",
+                "FixFirstSlotCardFilter",
+                false,
+                "Fixes vanilla CardChoice.SpawnUniqueCard skipping allowMultiple, blacklistedCategories, and lockGunToDefault checks on the 1st card slot of every hand, and adds a retry cap to prevent stack overflow.");
+
             if (FixMovingPlatformHitboxes.Value)
             {
                 Physics2D.autoSyncTransforms = true;
@@ -111,6 +127,7 @@ namespace RoundsUnlimitedContinue
             _harmony.PatchAll(typeof(UiVersionBadgePatches));
             _harmony.PatchAll(typeof(LevelSpawnCollisionFixPatches));
             _harmony.PatchAll(typeof(MovingPlatformHitboxPatches));
+            _harmony.PatchAll(typeof(CardChoiceSlot1FilterPatches));
             SceneManager.sceneLoaded += UiVersionBadgePatches.OnSceneLoaded;
             SceneManager.sceneLoaded += MovingPlatformHitboxPatches.OnSceneLoaded;
             PhotonSync.EnsureSubscribed();
@@ -134,6 +151,7 @@ namespace RoundsUnlimitedContinue
         internal const string PropInitRounds = "RUC_InitRounds";
         internal const string PropExtraRounds = "RUC_ExtraRounds";
         internal const string PropRoundsToWin = "RUC_RoundsToWin";
+        internal const string PropFixSlot1Filter = "RUC_FixSlot1Filter";
 
         internal const byte EventSyncRules = 187;
         internal const byte EventContinueVote = 188;
@@ -147,6 +165,24 @@ namespace RoundsUnlimitedContinue
         internal static int ActiveInitRounds = 5;
         internal static int ActiveExtraRounds = 5;
         internal static int CachedHostRoundsToWin = -1;
+        internal static bool ActiveFixFirstSlotCardFilter;
+
+        internal static bool IsEffectiveFirstSlotCardFilterEnabled()
+        {
+            if (PhotonNetwork.OfflineMode || PhotonNetwork.IsMasterClient || PhotonNetwork.CurrentRoom == null)
+            {
+                ActiveFixFirstSlotCardFilter = Plugin.IsFirstSlotCardFilterLocallyEnabled;
+                return ActiveFixFirstSlotCardFilter;
+            }
+
+            if (PhotonNetwork.CurrentRoom.CustomProperties != null &&
+                PhotonNetwork.CurrentRoom.CustomProperties.TryGetValue(PropFixSlot1Filter, out object fixObj) &&
+                fixObj is bool b)
+            {
+                ActiveFixFirstSlotCardFilter = b;
+            }
+            return ActiveFixFirstSlotCardFilter;
+        }
 
         internal static int CurrentVoteEpoch;
         internal static int RemoteVoteEpoch = -1;
@@ -182,6 +218,7 @@ namespace RoundsUnlimitedContinue
             EnsureSubscribed();
             ActiveInitRounds = Mathf.Clamp(Plugin.InitialRoundsToWin.Value, 1, 50);
             ActiveExtraRounds = Mathf.Clamp(Plugin.ExtraRoundsPerContinue.Value, 1, 50);
+            ActiveFixFirstSlotCardFilter = Plugin.IsFirstSlotCardFilterLocallyEnabled;
             int targetRounds = gm != null ? Mathf.Max(1, gm.roundsToWinGame) : ActiveInitRounds;
             CachedHostRoundsToWin = targetRounds;
 
@@ -196,18 +233,19 @@ namespace RoundsUnlimitedContinue
                 {
                     { PropInitRounds, ActiveInitRounds },
                     { PropExtraRounds, ActiveExtraRounds },
-                    { PropRoundsToWin, targetRounds }
+                    { PropRoundsToWin, targetRounds },
+                    { PropFixSlot1Filter, ActiveFixFirstSlotCardFilter }
                 };
                 PhotonNetwork.CurrentRoom.SetCustomProperties(props);
 
                 var opts = new RaiseEventOptions { Receivers = ReceiverGroup.Others };
                 PhotonNetwork.RaiseEvent(
                     EventSyncRules,
-                    new int[] { ActiveInitRounds, ActiveExtraRounds, targetRounds },
+                    new int[] { ActiveInitRounds, ActiveExtraRounds, targetRounds, ActiveFixFirstSlotCardFilter ? 1 : 0 },
                     opts,
                     SendOptions.SendReliable);
 
-                Plugin.Log?.LogInfo($"[HostSync] Published host rules: Initial={ActiveInitRounds}, +{ActiveExtraRounds}/continue, Target={targetRounds}");
+                Plugin.Log?.LogInfo($"[HostSync] Published host rules: Initial={ActiveInitRounds}, +{ActiveExtraRounds}/continue, Target={targetRounds}, FixSlot1Filter={ActiveFixFirstSlotCardFilter}");
             }
             catch (Exception ex)
             {
@@ -222,6 +260,7 @@ namespace RoundsUnlimitedContinue
             {
                 ActiveInitRounds = Mathf.Clamp(Plugin.InitialRoundsToWin.Value, 1, 50);
                 ActiveExtraRounds = Mathf.Clamp(Plugin.ExtraRoundsPerContinue.Value, 1, 50);
+                ActiveFixFirstSlotCardFilter = Plugin.IsFirstSlotCardFilterLocallyEnabled;
                 return;
             }
 
@@ -246,6 +285,11 @@ namespace RoundsUnlimitedContinue
                 if (props.TryGetValue(PropRoundsToWin, out object targetObj) && targetObj is int t)
                 {
                     hostTarget = Mathf.Max(1, t);
+                    foundRoomProps = true;
+                }
+                if (props.TryGetValue(PropFixSlot1Filter, out object fixObj) && fixObj is bool f)
+                {
+                    ActiveFixFirstSlotCardFilter = f;
                     foundRoomProps = true;
                 }
             }
@@ -290,6 +334,10 @@ namespace RoundsUnlimitedContinue
                     ActiveInitRounds = Mathf.Clamp(rules[0], 1, 50);
                     ActiveExtraRounds = Mathf.Clamp(rules[1], 1, 50);
                     CachedHostRoundsToWin = Mathf.Max(1, rules[2]);
+                    if (rules.Length >= 4)
+                    {
+                        ActiveFixFirstSlotCardFilter = rules[3] != 0;
+                    }
 
                     if (GM_ArmsRace.instance != null && GM_ArmsRace.instance.roundsToWinGame != CachedHostRoundsToWin)
                     {
@@ -1229,6 +1277,192 @@ namespace RoundsUnlimitedContinue
 
                 pos = __instance.transform.position;
             }
+        }
+    }
+
+    /// <summary>
+    /// Fixes vanilla CardChoice.SpawnUniqueCard skipping allowMultiple, blacklistedCategories, and lockGunToDefault
+    /// checks on slot 0 (when spawnedCards.Count == 0), eliminates redundant per-slot owned-card re-checks,
+    /// and replaces unbounded recursion with a safe retry cap so long infinite-continue games never stack-overflow.
+    /// </summary>
+    internal static class CardChoiceSlot1FilterPatches
+    {
+        private const int MaxSpawnAttempts = 64;
+
+        private static readonly FieldInfo SpawnedCardsField = AccessTools.Field(typeof(CardChoice), "spawnedCards");
+        private static readonly FieldInfo PickerTypeField = AccessTools.Field(typeof(CardChoice), "pickerType");
+        private static readonly MethodInfo GetRandomCardMethod = AccessTools.Method(typeof(CardChoice), "GetRandomCard");
+        private static readonly MethodInfo SpawnMethod = AccessTools.Method(
+            typeof(CardChoice),
+            "Spawn",
+            new[] { typeof(GameObject), typeof(Vector3), typeof(Quaternion) });
+
+        [HarmonyPatch(typeof(CardChoice), "SpawnUniqueCard")]
+        [HarmonyPrefix]
+        private static bool SpawnUniqueCardPrefix(CardChoice __instance, Vector3 pos, Quaternion rot, ref GameObject __result)
+        {
+            if (!PhotonSync.IsEffectiveFirstSlotCardFilterEnabled() || __instance == null)
+            {
+                return true;
+            }
+
+            if (SpawnedCardsField == null || GetRandomCardMethod == null || SpawnMethod == null)
+            {
+                return true;
+            }
+
+            var spawnedCards = SpawnedCardsField.GetValue(__instance) as List<GameObject>;
+            PickerType pickerType = PickerTypeField != null ? (PickerType)PickerTypeField.GetValue(__instance) : PickerType.Team;
+
+            Player player = null;
+            if (__instance.pickrID != -1 && PlayerManager.instance != null)
+            {
+                if (pickerType == PickerType.Team)
+                {
+                    Player[] teamPlayers = PlayerManager.instance.GetPlayersInTeam(__instance.pickrID);
+                    if (teamPlayers != null && teamPlayers.Length > 0)
+                    {
+                        player = teamPlayers[0];
+                    }
+                }
+                else if (__instance.pickrID >= 0 && __instance.pickrID < PlayerManager.instance.players.Count)
+                {
+                    player = PlayerManager.instance.players[__instance.pickrID];
+                }
+            }
+
+            Gun playerGun = null;
+            List<CardInfo> ownedCards = null;
+            if (player != null && player.data != null)
+            {
+                Holding holding = player.data.GetComponent<Holding>();
+                if (holding != null && holding.holdable != null)
+                {
+                    playerGun = holding.holdable.GetComponent<Gun>();
+                }
+                ownedCards = player.data.currentCards;
+            }
+
+            GameObject chosenCard = null;
+            GameObject fallbackCard = null;
+
+            for (int attempt = 0; attempt < MaxSpawnAttempts; attempt++)
+            {
+                GameObject randomCard = GetRandomCardMethod.Invoke(__instance, null) as GameObject;
+                if (randomCard == null)
+                {
+                    continue;
+                }
+                fallbackCard = randomCard;
+
+                CardInfo candidate = randomCard.GetComponent<CardInfo>();
+                if (candidate == null)
+                {
+                    chosenCard = randomCard;
+                    break;
+                }
+
+                bool rejected = false;
+
+                // 1. Check against already-spawned cards in this hand
+                if (spawnedCards != null)
+                {
+                    for (int i = 0; i < spawnedCards.Count; i++)
+                    {
+                        if (spawnedCards[i] == null) continue;
+                        CardInfo existing = spawnedCards[i].GetComponent<CardInfo>();
+                        if (existing != null && existing.sourceCard == candidate)
+                        {
+                            rejected = true;
+                            break;
+                        }
+                    }
+                }
+
+                // 2. Check player-owned constraints ONCE per attempt (including slot 0!)
+                if (!rejected && __instance.pickrID != -1)
+                {
+                    if (playerGun != null && playerGun.lockGunToDefault)
+                    {
+                        Gun candidateGun = randomCard.GetComponent<Gun>();
+                        if (candidateGun != null && candidateGun.lockGunToDefault)
+                        {
+                            rejected = true;
+                        }
+                    }
+
+                    if (!rejected && ownedCards != null)
+                    {
+                        for (int j = 0; j < ownedCards.Count; j++)
+                        {
+                            CardInfo owned = ownedCards[j];
+                            if (owned == null) continue;
+
+                            if (!owned.allowMultiple && candidate.name == owned.name)
+                            {
+                                rejected = true;
+                                break;
+                            }
+
+                            if (owned.blacklistedCategories != null && candidate.categories != null)
+                            {
+                                for (int k = 0; k < owned.blacklistedCategories.Length; k++)
+                                {
+                                    for (int l = 0; l < candidate.categories.Length; l++)
+                                    {
+                                        if (candidate.categories[l] == owned.blacklistedCategories[k])
+                                        {
+                                            rejected = true;
+                                            break;
+                                        }
+                                    }
+                                    if (rejected) break;
+                                }
+                            }
+
+                            if (rejected) break;
+                        }
+                    }
+                }
+
+                if (!rejected)
+                {
+                    chosenCard = randomCard;
+                    break;
+                }
+            }
+
+            if (chosenCard == null)
+            {
+                chosenCard = fallbackCard;
+                if (chosenCard == null)
+                {
+                    return true;
+                }
+                Plugin.Log?.LogWarning($"[Slot1FilterFix] Reached {MaxSpawnAttempts} retries drawing unique card for player {__instance.pickrID}; using fallback '{chosenCard.name}'.");
+            }
+
+            GameObject obj = SpawnMethod.Invoke(__instance, new object[] { chosenCard, pos, rot }) as GameObject;
+            if (obj != null)
+            {
+                CardInfo spawnedInfo = obj.GetComponent<CardInfo>();
+                if (spawnedInfo != null)
+                {
+                    spawnedInfo.sourceCard = chosenCard.GetComponent<CardInfo>();
+                }
+                DamagableEvent dmgEvent = obj.GetComponentInChildren<DamagableEvent>();
+                if (dmgEvent != null)
+                {
+                    Collider2D col = dmgEvent.GetComponent<Collider2D>();
+                    if (col != null)
+                    {
+                        col.enabled = false;
+                    }
+                }
+            }
+
+            __result = obj;
+            return false;
         }
     }
 }
