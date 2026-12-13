@@ -7,6 +7,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Reference Include="InControl">
+      <HintPath>$(GameManagedDir)/InControl.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
     <Reference Include="UnityEngine.IMGUIModule">
       <HintPath>$(GameManagedDir)/UnityEngine.IMGUIModule.dll</HintPath>
       <Private>false</Private>

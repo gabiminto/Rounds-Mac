@@ -4,6 +4,7 @@ using BepInEx;
 using BepInEx.Configuration;
 using BepInEx.Logging;
 using HarmonyLib;
+using InControl;
 using Photon.Pun;
 using UnityEngine;
 
@@ -495,6 +496,82 @@ namespace RoundsNeuralBot
                 MiCharSelReadyUp?.Invoke(__instance, null);
             }
             return false;
+        }
+
+        private struct ActionStateBackup
+        {
+            public PlayerAction Action;
+            public object PrevThisState;
+            public object PrevLastState;
+        }
+
+        private static readonly System.Reflection.FieldInfo FiThisState =
+            typeof(OneAxisInputControl).GetField("thisState", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        private static readonly System.Reflection.FieldInfo FiLastState =
+            typeof(OneAxisInputControl).GetField("lastState", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+
+        private static readonly List<ActionStateBackup> _cardChoiceBackups = new List<ActionStateBackup>(3);
+
+        private static void PulsePlayerAction(PlayerAction action)
+        {
+            if (action == null || FiThisState == null || FiLastState == null)
+                return;
+
+            object prevThis = FiThisState.GetValue(action);
+            object prevLast = FiLastState.GetValue(action);
+            _cardChoiceBackups.Add(new ActionStateBackup
+            {
+                Action = action,
+                PrevThisState = prevThis,
+                PrevLastState = prevLast
+            });
+
+            var released = new InputControlState { State = false, Value = 0f, RawValue = 0f };
+            var pressed = new InputControlState { State = true, Value = 1f, RawValue = 1f };
+            FiLastState.SetValue(action, released);
+            FiThisState.SetValue(action, pressed);
+        }
+
+        [HarmonyPatch(typeof(CardChoice), "Update")]
+        [HarmonyPrefix]
+        private static void CardChoice_Update_Prefix(CardChoice __instance)
+        {
+            _cardChoiceBackups.Clear();
+            Plugin plugin = Plugin.Instance;
+            if (plugin == null || !Plugin.BotEnabled.Value || !Plugin.IsLocalOneVsOne())
+                return;
+            if (__instance == null || __instance != CardChoice.instance || !__instance.IsPicking)
+                return;
+            if (!plugin.Drafter.TryConsumePendingInput(out int dir, out bool confirm, out Player bot))
+                return;
+            if (bot == null || __instance.pickrID != bot.PlayerID || bot.data == null || bot.data.playerActions == null)
+                return;
+
+            PlayerActions actions = bot.data.playerActions;
+            if (dir < 0) PulsePlayerAction(actions.Left);
+            else if (dir > 0) PulsePlayerAction(actions.Right);
+
+            if (confirm)
+            {
+                PulsePlayerAction(actions.Fire);
+                PulsePlayerAction(actions.Jump);
+            }
+        }
+
+        [HarmonyPatch(typeof(CardChoice), "Update")]
+        [HarmonyPostfix]
+        private static void CardChoice_Update_Postfix()
+        {
+            for (int i = 0; i < _cardChoiceBackups.Count; i++)
+            {
+                ActionStateBackup b = _cardChoiceBackups[i];
+                if (b.Action != null)
+                {
+                    FiThisState?.SetValue(b.Action, b.PrevThisState);
+                    FiLastState?.SetValue(b.Action, b.PrevLastState);
+                }
+            }
+            _cardChoiceBackups.Clear();
         }
     }
 }

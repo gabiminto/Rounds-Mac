@@ -185,10 +185,18 @@ namespace RoundsNeuralBot
 
     /// <summary>
     /// Automates Player 2's card selection during the ROUNDS pick phase in Local 1v1:
-    /// pauses 1.2–1.8s like a human reading cards, highlights the chosen card, and picks it.
+    /// sweeps left-to-right via real navigation inputs so every card is flipped/revealed,
+    /// compares contenders with natural timing, and confirms the pick.
     /// </summary>
     internal sealed class BotCardDrafter
     {
+        private enum ScanStyle
+        {
+            QuickSweep,      // Fast key-spamming reveal left-to-right, pause to read, then pick/compare
+            MeasuredScan,    // Steady card-by-card left-to-right scan & reveal, then pick/compare
+            HesitationSweep  // Left-to-right reveal that pauses briefly on top1/top2 mid-sweep before finishing
+        }
+
         private static readonly FieldInfo FiSpawnedCards =
             typeof(CardChoice).GetField("spawnedCards", BindingFlags.Instance | BindingFlags.NonPublic);
         private static readonly FieldInfo FiCurrentlySelectedCard =
@@ -201,7 +209,7 @@ namespace RoundsNeuralBot
         }
 
         private readonly System.Random _rng = new System.Random();
-        private readonly List<HoverStep> _plan = new List<HoverStep>(12);
+        private readonly List<HoverStep> _plan = new List<HoverStep>(16);
 
         private bool _waitingToPick;
         private int _lastSpawnCount;
@@ -209,6 +217,15 @@ namespace RoundsNeuralBot
         private int _stepCursor;
         private float _stepElapsed;
         private int _chosenIndex = -1;
+        private ScanStyle _scanStyle;
+
+        // Real input pulse state consumed by CardChoice.Update Harmony patch
+        private Player _activeBot;
+        private int _pendingDir;
+        private bool _pendingConfirm;
+        private bool _confirmSent;
+        private float _confirmWaitElapsed;
+        private float _pulseCooldown;
 
         public string LastDraftNote { get; private set; } = "—";
 
@@ -221,6 +238,22 @@ namespace RoundsNeuralBot
             _stepCursor = 0;
             _stepElapsed = 0f;
             _chosenIndex = -1;
+            _activeBot = null;
+            _pendingDir = 0;
+            _pendingConfirm = false;
+            _confirmSent = false;
+            _confirmWaitElapsed = 0f;
+            _pulseCooldown = 0f;
+        }
+
+        public bool TryConsumePendingInput(out int dir, out bool confirm, out Player bot)
+        {
+            dir = _pendingDir;
+            confirm = _pendingConfirm;
+            bot = _activeBot;
+            _pendingDir = 0;
+            _pendingConfirm = false;
+            return bot != null && (dir != 0 || confirm);
         }
 
         private float RandRange(float min, float max)
@@ -228,9 +261,22 @@ namespace RoundsNeuralBot
             return min + (float)_rng.NextDouble() * (max - min);
         }
 
-        private void AddAdjacentPath(int fromIdx, int toIdx, int top1, int top2, bool fast)
+        private static int GetSelectedIndex(CardChoice cc, int count)
         {
-            if (fromIdx == toIdx) return;
+            if (FiCurrentlySelectedCard != null && FiCurrentlySelectedCard.GetValue(cc) is int idx)
+                return Mathf.Clamp(idx, 0, Math.Max(0, count - 1));
+            return 0;
+        }
+
+        private void AddAdjacentPath(int fromIdx, int toIdx, int top1, int top2, bool fast, float finalDwell = -1f)
+        {
+            if (fromIdx == toIdx)
+            {
+                if (finalDwell > 0f)
+                    _plan.Add(new HoverStep { Index = toIdx, Dwell = finalDwell });
+                return;
+            }
+
             int dir = toIdx > fromIdx ? 1 : -1;
             int cur = fromIdx;
             while (cur != toIdx)
@@ -239,18 +285,28 @@ namespace RoundsNeuralBot
                 bool isFinal = cur == toIdx;
                 bool interesting = cur == top1 || cur == top2;
                 float dwell;
-                if (isFinal)
-                    dwell = interesting ? RandRange(0.30f, 0.44f) : RandRange(0.20f, 0.30f);
+                if (isFinal && finalDwell > 0f)
+                    dwell = finalDwell;
+                else if (isFinal)
+                    dwell = interesting ? RandRange(0.28f, 0.45f) : RandRange(0.20f, 0.32f);
                 else if (interesting)
-                    dwell = fast ? RandRange(0.20f, 0.30f) : RandRange(0.28f, 0.42f);
+                    dwell = fast ? RandRange(0.14f, 0.22f) : RandRange(0.24f, 0.38f);
                 else
-                    dwell = fast ? RandRange(0.11f, 0.17f) : RandRange(0.14f, 0.22f);
+                    dwell = fast ? RandRange(0.10f, 0.16f) : RandRange(0.15f, 0.24f);
 
                 _plan.Add(new HoverStep { Index = cur, Dwell = dwell });
             }
         }
 
-        private void BuildHumanHoverPlan(int count, int top1, int top2, float scoreGap)
+        private ScanStyle PickScanStyle(int count)
+        {
+            double r = _rng.NextDouble();
+            if (r < 0.30) return ScanStyle.QuickSweep;
+            if (r < 0.70 || count < 3) return ScanStyle.MeasuredScan;
+            return ScanStyle.HesitationSweep;
+        }
+
+        private void BuildHumanHoverPlan(int startIdx, int count, int top1, int top2, float scoreGap, ScanStyle style)
         {
             _plan.Clear();
             if (count <= 1)
@@ -259,89 +315,128 @@ namespace RoundsNeuralBot
                 return;
             }
 
-            // Natural starting gaze: weighted toward left/center (0, 1, 2), occasionally right (count-1)
-            int startIdx;
-            double r = _rng.NextDouble();
-            if (r < 0.35) startIdx = 0;
-            else if (r < 0.65) startIdx = Math.Min(1, count - 1);
-            else if (r < 0.88) startIdx = Math.Min(2, count - 1);
-            else startIdx = count - 1;
+            // If CardChoice didn't start at slot 0, walk left to 0 first so the reveal sweep is always left-to-right.
+            int cur = Mathf.Clamp(startIdx, 0, count - 1);
+            int sweepStart = 0;
+            if (cur != 0)
+            {
+                AddAdjacentPath(cur, 0, top1, top2, fast: true);
+                cur = 0;
+                sweepStart = 1;
+            }
 
+            // Phase 1: Left-to-right scan & reveal across every card 0..count-1.
+            bool hesitated = false;
+            for (int idx = sweepStart; idx < count; idx++)
+            {
+                bool isLast = idx == count - 1;
+                bool isContender = idx == top1 || (top2 >= 0 && idx == top2);
+                float dwell;
+
+                switch (style)
+                {
+                    case ScanStyle.QuickSweep:
+                        if (isLast)
+                        {
+                            // Pause at the right edge after rapid key-spamming to read the revealed hand
+                            dwell = RandRange(0.38f, 0.65f);
+                        }
+                        else
+                        {
+                            dwell = RandRange(0.08f, 0.15f);
+                        }
+                        break;
+
+                    case ScanStyle.HesitationSweep:
+                        if (!isLast && isContender && !hesitated)
+                        {
+                            hesitated = true;
+                            dwell = RandRange(0.38f, 0.62f);
+                        }
+                        else if (!isLast && isContender)
+                        {
+                            dwell = RandRange(0.24f, 0.38f);
+                        }
+                        else
+                        {
+                            dwell = RandRange(0.16f, 0.28f);
+                        }
+                        break;
+
+                    default: // MeasuredScan
+                        if (isContender)
+                            dwell = RandRange(0.26f, 0.42f);
+                        else
+                            dwell = RandRange(0.18f, 0.32f);
+                        break;
+                }
+
+                _plan.Add(new HoverStep { Index = idx, Dwell = dwell });
+                cur = idx;
+            }
+
+            // Phase 2: Post-reveal comparison and return to top1 (no duplicate confirm dwell).
             bool slamDunk = scoreGap > 0.14f;
             bool closeCall = top2 >= 0 && top2 != top1 && scoreGap <= 0.08f;
 
-            // Initial glance on start card
-            float firstDwell = (startIdx == top1 || startIdx == top2)
-                ? RandRange(0.26f, 0.40f)
-                : RandRange(0.16f, 0.26f);
-            _plan.Add(new HoverStep { Index = startIdx, Dwell = firstDwell });
-            int cur = startIdx;
-
             if (slamDunk)
             {
-                // Snap-pick obvious winners quickly (~1.3-1.7s total)
-                AddAdjacentPath(cur, top1, top1, top2, fast: true);
-                cur = top1;
-                // Optional brief peek at neighbor before locking in (30% chance)
-                if (_rng.NextDouble() < 0.30 && count > 2)
+                if (cur == top1)
                 {
-                    int peek = (top1 + 1 < count) ? top1 + 1 : top1 - 1;
-                    _plan.Add(new HoverStep { Index = peek, Dwell = RandRange(0.14f, 0.21f) });
-                    _plan.Add(new HoverStep { Index = top1, Dwell = RandRange(0.22f, 0.34f) });
+                    // Already sitting on top1 at count-1; extend that final settle slightly instead of duplicating a step
+                    var last = _plan[_plan.Count - 1];
+                    last.Dwell = Math.Max(last.Dwell, RandRange(0.30f, 0.48f));
+                    _plan[_plan.Count - 1] = last;
+                }
+                else
+                {
+                    AddAdjacentPath(cur, top1, top1, top2, fast: true, finalDwell: RandRange(0.26f, 0.42f));
                 }
             }
             else if (closeCall)
             {
-                // Close call: inspect both top candidates with a human double-take (~2.1-2.8s)
-                int firstTarget = Math.Abs(top2 - cur) < Math.Abs(top1 - cur) ? top2 : top1;
+                // Compare top2 and top1 with deliberate read pauses, then settle on top1
+                int firstTarget = Math.Abs(top2 - cur) <= Math.Abs(top1 - cur) ? top2 : top1;
                 int secondTarget = firstTarget == top1 ? top2 : top1;
 
-                AddAdjacentPath(cur, firstTarget, top1, top2, fast: false);
-                cur = firstTarget;
-                AddAdjacentPath(cur, secondTarget, top1, top2, fast: false);
+                if (cur != firstTarget)
+                {
+                    AddAdjacentPath(cur, firstTarget, top1, top2, fast: false, finalDwell: RandRange(0.45f, 0.80f));
+                    cur = firstTarget;
+                }
+                else
+                {
+                    var last = _plan[_plan.Count - 1];
+                    last.Dwell = Math.Max(last.Dwell, RandRange(0.45f, 0.75f));
+                    _plan[_plan.Count - 1] = last;
+                }
+
+                AddAdjacentPath(cur, secondTarget, top1, top2, fast: false, finalDwell: RandRange(0.45f, 0.85f));
                 cur = secondTarget;
 
                 if (cur != top1)
                 {
-                    // Return to top1 after comparing with top2
-                    AddAdjacentPath(cur, top1, top1, top2, fast: true);
-                    cur = top1;
-                }
-                else if (_rng.NextDouble() < 0.40)
-                {
-                    // Quick second glance back at top2, then back to top1
-                    AddAdjacentPath(cur, top2, top1, top2, fast: true);
-                    AddAdjacentPath(top2, top1, top1, top2, fast: true);
-                    cur = top1;
+                    AddAdjacentPath(cur, top1, top1, top2, fast: true, finalDwell: RandRange(0.35f, 0.55f));
                 }
             }
             else
             {
-                // Normal spread: skim toward the runner-up or far side, then settle on top1 (~1.8-2.3s)
-                int midTarget = (top2 >= 0 && top2 != top1) ? top2 : (cur <= count / 2 ? count - 1 : 0);
-                if (midTarget != cur && _rng.NextDouble() < 0.70)
+                // Normal spread: optional glance at runner-up if not too far, then settle on top1
+                if (top2 >= 0 && top2 != top1 && top2 != cur && _rng.NextDouble() < 0.45)
                 {
-                    AddAdjacentPath(cur, midTarget, top1, top2, fast: false);
-                    cur = midTarget;
+                    AddAdjacentPath(cur, top2, top1, top2, fast: false, finalDwell: RandRange(0.30f, 0.48f));
+                    cur = top2;
                 }
-                AddAdjacentPath(cur, top1, top1, top2, fast: false);
-                cur = top1;
-            }
 
-            // Final natural confirm pause on chosen card
-            _plan.Add(new HoverStep { Index = top1, Dwell = RandRange(0.25f, 0.42f) });
-
-            // Cap total time at ~2.85s so drafting always feels snappy
-            float total = 0f;
-            for (int i = 0; i < _plan.Count; i++) total += _plan[i].Dwell;
-            if (total > 2.85f)
-            {
-                float scale = 2.85f / total;
-                for (int i = 0; i < _plan.Count; i++)
+                if (cur == top1)
                 {
-                    var s = _plan[i];
-                    s.Dwell = Math.Max(0.10f, s.Dwell * scale);
-                    _plan[i] = s;
+                    var last = _plan[_plan.Count - 1];
+                    last.Dwell = Math.Max(last.Dwell, RandRange(0.32f, 0.50f));
+                    _plan[_plan.Count - 1] = last;
+                }
+                else
+                {
+                    AddAdjacentPath(cur, top1, top1, top2, fast: false, finalDwell: RandRange(0.30f, 0.48f));
                 }
             }
         }
@@ -355,6 +450,8 @@ namespace RoundsNeuralBot
                 return;
             }
 
+            _activeBot = bot;
+
             var spawned = FiSpawnedCards?.GetValue(cc) as List<GameObject>;
             if (spawned == null || spawned.Count == 0)
             {
@@ -363,7 +460,7 @@ namespace RoundsNeuralBot
                 return;
             }
 
-            // Wait until all 5 draft cards finish their stagger spawn before evaluating
+            // Wait until all draft cards finish their stagger spawn before evaluating
             if (!_waitingToPick)
             {
                 if (spawned.Count != _lastSpawnCount)
@@ -380,36 +477,73 @@ namespace RoundsNeuralBot
                 _waitingToPick = true;
                 _stepCursor = 0;
                 _stepElapsed = 0f;
-                _chosenIndex = ChooseCardIndex(spawned, bot, mode, synergyDb, out int runnerUpIdx, out float scoreGap);
-                BuildHumanHoverPlan(spawned.Count, _chosenIndex, runnerUpIdx, scoreGap);
+                _confirmSent = false;
+                _confirmWaitElapsed = 0f;
+                _pulseCooldown = 0f;
+                _scanStyle = PickScanStyle(spawned.Count);
 
-                if (_plan.Count > 0)
+                int startIdx = GetSelectedIndex(cc, spawned.Count);
+                _chosenIndex = ChooseCardIndex(spawned, bot, mode, synergyDb, out int runnerUpIdx, out float scoreGap);
+                BuildHumanHoverPlan(startIdx, spawned.Count, _chosenIndex, runnerUpIdx, scoreGap, _scanStyle);
+                return;
+            }
+
+            if (_pulseCooldown > 0f)
+                _pulseCooldown = Math.Max(0f, _pulseCooldown - dt);
+
+            if (_stepCursor < _plan.Count)
+            {
+                int targetIdx = Mathf.Clamp(_plan[_stepCursor].Index, 0, spawned.Count - 1);
+                int actualIdx = GetSelectedIndex(cc, spawned.Count);
+
+                if (actualIdx != targetIdx)
                 {
-                    try { FiCurrentlySelectedCard?.SetValue(cc, _plan[0].Index); } catch { }
+                    if (_pulseCooldown <= 0f)
+                    {
+                        _pendingDir = targetIdx > actualIdx ? 1 : -1;
+                        _pulseCooldown = 0.045f;
+                    }
+                    return;
+                }
+
+                _stepElapsed += dt;
+                if (_stepElapsed >= _plan[_stepCursor].Dwell)
+                {
+                    _stepElapsed = 0f;
+                    _stepCursor++;
                 }
                 return;
             }
 
-            _stepElapsed += dt;
-            if (_stepCursor < _plan.Count && _stepElapsed >= _plan[_stepCursor].Dwell)
+            // Plan finished: confirm via real Fire/Jump key pulse, with cc.Pick fallback if needed
+            if (!_confirmSent)
             {
-                _stepElapsed -= _plan[_stepCursor].Dwell;
-                _stepCursor++;
-                if (_stepCursor < _plan.Count)
+                int actualIdx = GetSelectedIndex(cc, spawned.Count);
+                if (actualIdx != _chosenIndex)
                 {
-                    int nextIdx = Mathf.Clamp(_plan[_stepCursor].Index, 0, spawned.Count - 1);
-                    try { FiCurrentlySelectedCard?.SetValue(cc, nextIdx); } catch { }
+                    if (_pulseCooldown <= 0f)
+                    {
+                        _pendingDir = _chosenIndex > actualIdx ? 1 : -1;
+                        _pulseCooldown = 0.045f;
+                    }
+                    return;
                 }
+
+                _pendingConfirm = true;
+                _confirmSent = true;
+                _confirmWaitElapsed = 0f;
+                return;
             }
 
-            if (_stepCursor >= _plan.Count)
+            _confirmWaitElapsed += dt;
+            if (_confirmWaitElapsed >= 0.40f && cc.IsPicking)
             {
                 if (_chosenIndex >= 0 && _chosenIndex < spawned.Count && spawned[_chosenIndex] != null)
                 {
                     GameObject cardObj = spawned[_chosenIndex];
                     CardInfo info = cardObj.GetComponent<CardInfo>();
                     string cardName = info != null ? (info.CardName ?? cardObj.name) : cardObj.name;
-                    Plugin.Log?.LogInfo($"[Draft] Bot picking '{cardName}' (index {_chosenIndex}/{spawned.Count}, hops={_plan.Count}, mode={mode})");
+                    Plugin.Log?.LogInfo($"[Draft] Bot picking '{cardName}' (index {_chosenIndex}/{spawned.Count}, style={_scanStyle}, steps={_plan.Count}, mode={mode})");
                     cc.Pick(cardObj, true);
                 }
                 Reset();
