@@ -25,18 +25,56 @@ namespace RoundsNeuralBot
         public bool HasAnyDot;
     }
 
+    internal struct CachedHazard
+    {
+        public GameObject Go;
+        public Transform Tr;
+        public Collider2D Col;
+        public Rigidbody2D Rb;
+        public float KindVal; // +1.0 DamageBox/Saw, -1.0 KillBox
+    }
+
+    internal struct CachedDynBlock
+    {
+        public GameObject Go;
+        public Transform Tr;
+        public Collider2D Col;
+        public Rigidbody2D Rb;
+        public float KindVal; // +1.0 Moveable, +0.5 Destructible, -0.5 MoveSequence
+    }
+
+    internal struct CachedRope
+    {
+        public MapObjet_Rope Rope;
+        public LineRenderer Lr;
+    }
+
     /// <summary>
-    /// Extracts the exact 80-float observation vector from live Unity ROUNDS state,
-    /// mapping Unity world coordinates (Y-up) into the simulator's screen coordinate space (Y-down),
-    /// and buffers observations in a 32-slot ring buffer for human reaction-time delay.
+    /// Extracts the exact 80-float base observation vector and up to 64 dynamic object features ([8] floats each)
+    /// from live Unity ROUNDS state, mapping Unity world coordinates (Y-up) into the simulator's screen coordinate
+    /// space (Y-down), and buffers both in a 32-slot ring buffer for human reaction-time delay.
     /// </summary>
     internal sealed class RoundsObsExtractor
     {
         public const int RING_SIZE = 32; // Power of 2; supports up to ~533 ms delay at 60 Hz
+        private const int MAX_CANDIDATE_OBJECTS = 128;
 
         private readonly float[][] _ring = new float[RING_SIZE][];
+        private readonly float[][] _objRing = new float[RING_SIZE][];
+        private readonly int[] _objCountRing = new int[RING_SIZE];
         private int _writeTick;
         private bool _primed;
+
+        // Pre-allocated scratch buffers for nearest-64 object selection (zero per-frame GC alloc)
+        private readonly float[] _candFeats = new float[MAX_CANDIDATE_OBJECTS * NeuralNet.OBJ_FEAT_DIM];
+        private readonly float[] _candDistSq = new float[MAX_CANDIDATE_OBJECTS];
+        private readonly int[] _candOrder = new int[MAX_CANDIDATE_OBJECTS];
+
+        // Cached map dynamic objects (rebuilt ONCE per map load when MapManager.instance.currentMap.Map changes)
+        private UnityEngine.Object _cachedMapObj;
+        private CachedHazard[] _cachedHazards = Array.Empty<CachedHazard>();
+        private CachedDynBlock[] _cachedDynBlocks = Array.Empty<CachedDynBlock>();
+        private CachedRope[] _cachedRopes = Array.Empty<CachedRope>();
 
         // Cached Reflection FieldInfos for private ROUNDS internals
         private static readonly FieldInfo FiPlayerVelVelocity =
@@ -49,6 +87,8 @@ namespace RoundsNeuralBot
             typeof(ProjectileHit).GetField("move", BindingFlags.Instance | BindingFlags.NonPublic);
         private static readonly FieldInfo FiCharGroundMask =
             typeof(CharacterData).GetField("groundMask", BindingFlags.Instance | BindingFlags.NonPublic);
+        private static readonly FieldInfo FiRopeJoint =
+            typeof(MapObjet_Rope).GetField("joint", BindingFlags.Instance | BindingFlags.NonPublic);
 
         // Calibrated 1:1 ROUNDS world-unit arena constants matching layer2-arena
         public const float ARENA_W = 71.12f;
@@ -85,7 +125,11 @@ namespace RoundsNeuralBot
         public RoundsObsExtractor()
         {
             for (int i = 0; i < RING_SIZE; i++)
+            {
                 _ring[i] = new float[NeuralNet.BASE_OBS_DIM];
+                _objRing[i] = new float[NeuralNet.MAX_OBJECTS * NeuralNet.OBJ_FEAT_DIM];
+                _objCountRing[i] = 0;
+            }
         }
 
         public void Reset()
@@ -95,6 +139,12 @@ namespace RoundsNeuralBot
             HasActiveOwnRemoteBullet = false;
             _cachedProjectiles = Array.Empty<ProjectileHit>();
             _lastProjScanTime = -10f;
+            _cachedMapObj = null;
+            _cachedHazards = Array.Empty<CachedHazard>();
+            _cachedDynBlocks = Array.Empty<CachedDynBlock>();
+            _cachedRopes = Array.Empty<CachedRope>();
+            for (int i = 0; i < RING_SIZE; i++)
+                _objCountRing[i] = 0;
         }
 
         public void UpdateArenaBounds()
@@ -135,20 +185,60 @@ namespace RoundsNeuralBot
         }
 
         /// <summary>
-        /// Captures the live 80-float observation into the ring buffer at 60 Hz cadence.
+        /// Builds the 136-float v3 observation vector matching Rust `build_obs_136`:
+        /// `0..80` = delayed base obs, `80..136` = 56 scaled temporal deltas `(cur - prev) * 5.0` clamped to `[-1, 1]`
+        /// for every base index EXCEPT the 24 static build-flag indices (`43..55` and `56..68`).
+        /// </summary>
+        public static void BuildObs136(float[] cur, float[] prev, bool hasPrev, float[] dst136)
+        {
+            Array.Copy(cur, 0, dst136, 0, NeuralNet.BASE_OBS_DIM);
+            if (!hasPrev)
+            {
+                Array.Clear(dst136, NeuralNet.BASE_OBS_DIM, NeuralNet.DELTA_OBS_DIM);
+                return;
+            }
+
+            int d = NeuralNet.BASE_OBS_DIM;
+            for (int i = 0; i < 43; i++)
+            {
+                dst136[d++] = Clamp((cur[i] - prev[i]) * 5.0f, -1.0f, 1.0f);
+            }
+            // Index 55 (grounded / jump availability) is dynamic; 43..55 and 56..68 are static build flags.
+            dst136[d++] = Clamp((cur[55] - prev[55]) * 5.0f, -1.0f, 1.0f);
+            for (int i = 68; i < NeuralNet.BASE_OBS_DIM; i++)
+            {
+                dst136[d++] = Clamp((cur[i] - prev[i]) * 5.0f, -1.0f, 1.0f);
+            }
+        }
+
+        /// <summary>
+        /// Captures the live 80-float observation and dynamic object set into the ring buffer at 60 Hz cadence.
         /// </summary>
         public void CaptureTick(Player bot, Player opp, float roundElapsedSecs)
         {
             UpdateArenaBounds();
-            float[] dst = _ring[_writeTick & (RING_SIZE - 1)];
-            ExtractInto(bot, opp, roundElapsedSecs, dst);
+            RefreshMapCacheIfChanged();
+
+            int slot = _writeTick & (RING_SIZE - 1);
+            float[] dst = _ring[slot];
+            float[] objDst = _objRing[slot];
+
+            ExtractBase80(bot, opp, roundElapsedSecs, dst, out Vector2 pPos, out Vector2 pVel, out BuildThreatFlags selfFlags);
+            int objCount = ExtractObjectsInto(bot, opp, pPos, pVel, selfFlags, objDst);
+            _objCountRing[slot] = objCount;
 
             if (!_primed)
             {
+                int objFloatCount = objCount * NeuralNet.OBJ_FEAT_DIM;
                 for (int k = 0; k < RING_SIZE; k++)
                 {
-                    if (k != (_writeTick & (RING_SIZE - 1)))
+                    if (k != slot)
+                    {
                         Array.Copy(dst, _ring[k], NeuralNet.BASE_OBS_DIM);
+                        if (objFloatCount > 0)
+                            Array.Copy(objDst, _objRing[k], objFloatCount);
+                        _objCountRing[k] = objCount;
+                    }
                 }
                 _primed = true;
             }
@@ -157,7 +247,7 @@ namespace RoundsNeuralBot
         }
 
         /// <summary>
-        /// Returns the observation delayed by <paramref name="delayTicks"/> (at 60 Hz).
+        /// Returns the base 80-float observation delayed by <paramref name="delayTicks"/> (at 60 Hz).
         /// </summary>
         public float[] GetDelayedObs(int delayTicks)
         {
@@ -168,17 +258,167 @@ namespace RoundsNeuralBot
             return _ring[idx];
         }
 
-        private void ExtractInto(Player bot, Player opp, float roundElapsedSecs, float[] obs)
+        /// <summary>
+        /// Returns the flat object feature array and object count delayed by <paramref name="delayTicks"/> (at 60 Hz).
+        /// </summary>
+        public void GetDelayedObjects(int delayTicks, out float[] flatObjects, out int objCount)
+        {
+            if (!_primed)
+            {
+                flatObjects = _objRing[0];
+                objCount = _objCountRing[0];
+                return;
+            }
+            int clamped = Mathf.Clamp(delayTicks, 0, RING_SIZE - 1);
+            int latest = _writeTick - 1;
+            int idx = (latest - clamped) & (RING_SIZE - 1);
+            flatObjects = _objRing[idx];
+            objCount = _objCountRing[idx];
+        }
+
+        private void RefreshMapCacheIfChanged()
+        {
+            MapManager mm = MapManager.instance;
+            if (mm == null || mm.currentMap == null || mm.currentMap.Map == null)
+                return;
+
+            Map map = mm.currentMap.Map;
+            if (ReferenceEquals(map, _cachedMapObj))
+                return;
+
+            _cachedMapObj = map;
+
+            var hazards = new List<CachedHazard>(16);
+            var seenHazardGos = new HashSet<GameObject>();
+
+            DamageBox[] dmgBoxes = map.GetComponentsInChildren<DamageBox>(true);
+            for (int i = 0; i < dmgBoxes.Length; i++)
+            {
+                DamageBox db = dmgBoxes[i];
+                if (db == null) continue;
+                GameObject go = db.gameObject;
+                if (!seenHazardGos.Add(go)) continue;
+                hazards.Add(new CachedHazard
+                {
+                    Go = go,
+                    Tr = db.transform,
+                    Col = db.GetComponent<Collider2D>(),
+                    Rb = db.GetComponent<Rigidbody2D>(),
+                    KindVal = 1.0f
+                });
+            }
+
+            KillBox[] killBoxes = map.GetComponentsInChildren<KillBox>(true);
+            for (int i = 0; i < killBoxes.Length; i++)
+            {
+                KillBox kb = killBoxes[i];
+                if (kb == null) continue;
+                GameObject go = kb.gameObject;
+                if (!seenHazardGos.Add(go)) continue;
+                hazards.Add(new CachedHazard
+                {
+                    Go = go,
+                    Tr = kb.transform,
+                    Col = kb.GetComponent<Collider2D>(),
+                    Rb = kb.GetComponent<Rigidbody2D>(),
+                    KindVal = -1.0f
+                });
+            }
+
+            var blocks = new List<CachedDynBlock>(48);
+            var seenBlockGos = new HashSet<GameObject>();
+
+            MoveSequence[] movers = map.GetComponentsInChildren<MoveSequence>(true);
+            for (int i = 0; i < movers.Length; i++)
+            {
+                MoveSequence ms = movers[i];
+                if (ms == null) continue;
+                GameObject go = ms.gameObject;
+                if (seenHazardGos.Contains(go) || !seenBlockGos.Add(go)) continue;
+                blocks.Add(new CachedDynBlock
+                {
+                    Go = go,
+                    Tr = ms.transform,
+                    Col = ms.GetComponent<Collider2D>(),
+                    Rb = ms.GetComponent<Rigidbody2D>(),
+                    KindVal = -0.5f
+                });
+            }
+
+            Destructible[] destructibles = map.GetComponentsInChildren<Destructible>(true);
+            for (int i = 0; i < destructibles.Length; i++)
+            {
+                Destructible ds = destructibles[i];
+                if (ds == null) continue;
+                GameObject go = ds.gameObject;
+                if (seenHazardGos.Contains(go) || !seenBlockGos.Add(go)) continue;
+                blocks.Add(new CachedDynBlock
+                {
+                    Go = go,
+                    Tr = ds.transform,
+                    Col = ds.GetComponent<Collider2D>(),
+                    Rb = ds.GetComponent<Rigidbody2D>(),
+                    KindVal = 0.5f
+                });
+            }
+
+            Rigidbody2D[] rbs = map.GetComponentsInChildren<Rigidbody2D>(true);
+            for (int i = 0; i < rbs.Length; i++)
+            {
+                Rigidbody2D rb = rbs[i];
+                if (rb == null || rb.bodyType != RigidbodyType2D.Dynamic) continue;
+                GameObject go = rb.gameObject;
+                if (seenHazardGos.Contains(go) || !seenBlockGos.Add(go)) continue;
+                if (go.GetComponent<Player>() != null || go.GetComponent<CharacterData>() != null) continue;
+                blocks.Add(new CachedDynBlock
+                {
+                    Go = go,
+                    Tr = rb.transform,
+                    Col = rb.GetComponent<Collider2D>(),
+                    Rb = rb,
+                    KindVal = 1.0f
+                });
+            }
+
+            MapObjet_Rope[] rawRopes = map.GetComponentsInChildren<MapObjet_Rope>(true);
+            var ropes = new List<CachedRope>(rawRopes.Length);
+            for (int i = 0; i < rawRopes.Length; i++)
+            {
+                MapObjet_Rope rope = rawRopes[i];
+                if (rope == null) continue;
+                ropes.Add(new CachedRope
+                {
+                    Rope = rope,
+                    Lr = rope.GetComponent<LineRenderer>()
+                });
+            }
+
+            _cachedHazards = hazards.ToArray();
+            _cachedDynBlocks = blocks.ToArray();
+            _cachedRopes = ropes.ToArray();
+        }
+
+        private void ExtractBase80(
+            Player bot,
+            Player opp,
+            float roundElapsedSecs,
+            float[] obs,
+            out Vector2 pPos,
+            out Vector2 pVel,
+            out BuildThreatFlags selfFlags)
         {
             Array.Clear(obs, 0, NeuralNet.BASE_OBS_DIM);
+            pPos = Vector2.zero;
+            pVel = Vector2.zero;
+            selfFlags = default;
 
             CharacterData pd = bot.data;
             CharacterData od = opp.data;
             if (pd == null || od == null) return;
 
-            Vector2 pPos = UnityToSimPos(bot.transform.position);
+            pPos = UnityToSimPos(bot.transform.position);
             Vector2 oPos = UnityToSimPos(opp.transform.position);
-            Vector2 pVel = UnityToSimVec(GetVelocity(pd));
+            pVel = UnityToSimVec(GetVelocity(pd));
             Vector2 oVel = UnityToSimVec(GetVelocity(od));
 
             float dx = oPos.x - pPos.x;
@@ -191,7 +431,7 @@ namespace RoundsNeuralBot
             Gun pGun = pd.weaponHandler != null ? pd.weaponHandler.gun : null;
             Gun oGun = od.weaponHandler != null ? od.weaponHandler.gun : null;
 
-            BuildThreatFlags selfFlags = InspectBuildFlags(pd, pGun);
+            selfFlags = InspectBuildFlags(pd, pGun);
             BuildThreatFlags oppFlags = InspectBuildFlags(od, oGun);
 
             // Self state (0..11)
@@ -388,6 +628,232 @@ namespace RoundsNeuralBot
             obs[79] = Clamp(roundElapsedSecs / 25f, 0f, 1f);
         }
 
+        private int ExtractObjectsInto(
+            Player bot,
+            Player opp,
+            Vector2 pPos,
+            Vector2 pVel,
+            BuildThreatFlags selfFlags,
+            float[] dstFlat)
+        {
+            int count = 0;
+
+            // 1. Active stage hazards: [dx/36, dy/22, vx/30, vy/30, size/8, kind(+1/-1/+0.5), 0, 0]
+            for (int i = 0; i < _cachedHazards.Length && count < MAX_CANDIDATE_OBJECTS; i++)
+            {
+                CachedHazard hz = _cachedHazards[i];
+                if (hz.Go == null || !hz.Go.activeInHierarchy) continue;
+
+                Vector3 worldPos = hz.Col != null ? hz.Col.bounds.center : hz.Tr.position;
+                Vector2 sPos = UnityToSimPos(worldPos);
+                Vector2 sVel = hz.Rb != null ? UnityToSimVec(hz.Rb.velocity) : Vector2.zero;
+                float size = GetWorldSize(hz.Col, hz.Tr);
+
+                PushCandidate(
+                    ref count,
+                    Clamp((sPos.x - pPos.x) / 36f, -1.5f, 1.5f),
+                    Clamp((sPos.y - pPos.y) / 22f, -1.5f, 1.5f),
+                    Clamp(sVel.x / 30f, -1.5f, 1.5f),
+                    Clamp(sVel.y / 30f, -1.5f, 1.5f),
+                    Clamp(size / 8f, 0f, 2f),
+                    hz.KindVal,
+                    0f,
+                    0f);
+            }
+
+            // 2. Alive dynamic blocks: [dx/36, dy/22, vx/30, vy/30, size/8, 0, kind(+1/+0.5/-0.5), 0]
+            for (int i = 0; i < _cachedDynBlocks.Length && count < MAX_CANDIDATE_OBJECTS; i++)
+            {
+                CachedDynBlock blk = _cachedDynBlocks[i];
+                if (blk.Go == null || !blk.Go.activeInHierarchy) continue;
+
+                Vector3 worldPos = blk.Col != null ? blk.Col.bounds.center : blk.Tr.position;
+                Vector2 sPos = UnityToSimPos(worldPos);
+                Vector2 sVel = blk.Rb != null ? UnityToSimVec(blk.Rb.velocity) : Vector2.zero;
+                float size = GetWorldSize(blk.Col, blk.Tr);
+
+                PushCandidate(
+                    ref count,
+                    Clamp((sPos.x - pPos.x) / 36f, -1.5f, 1.5f),
+                    Clamp((sPos.y - pPos.y) / 22f, -1.5f, 1.5f),
+                    Clamp(sVel.x / 30f, -1.5f, 1.5f),
+                    Clamp(sVel.y / 30f, -1.5f, 1.5f),
+                    Clamp(size / 8f, 0f, 2f),
+                    0f,
+                    blk.KindVal,
+                    0f);
+            }
+
+            // 3. Intact ropes / tethers: [dx/36, dy/22, (endX-startX)/36, (endY-startY)/22, 0.25, 0, 0, +1]
+            for (int i = 0; i < _cachedRopes.Length && count < MAX_CANDIDATE_OBJECTS; i++)
+            {
+                CachedRope cr = _cachedRopes[i];
+                if (!TryGetRopeEndpoints(cr, out Vector3 uStart, out Vector3 uEnd, out bool intact) || !intact)
+                    continue;
+
+                Vector2 a = UnityToSimPos(uStart);
+                Vector2 b = UnityToSimPos(uEnd);
+                float mx = 0.5f * (a.x + b.x);
+                float my = 0.5f * (a.y + b.y);
+
+                PushCandidate(
+                    ref count,
+                    Clamp((mx - pPos.x) / 36f, -1.5f, 1.5f),
+                    Clamp((my - pPos.y) / 22f, -1.5f, 1.5f),
+                    Clamp((b.x - a.x) / 36f, -1.5f, 1.5f),
+                    Clamp((b.y - a.y) / 22f, -1.5f, 1.5f),
+                    0.25f,
+                    0f,
+                    0f,
+                    1.0f);
+            }
+
+            // 4. Active enemy bullets (-1.0) & own Remote bullets (+0.5) in slot 7
+            for (int i = 0; i < _cachedProjectiles.Length && count < MAX_CANDIDATE_OBJECTS; i++)
+            {
+                ProjectileHit proj = _cachedProjectiles[i];
+                if (proj == null || !proj.gameObject.activeInHierarchy) continue;
+
+                float slot7;
+                if (proj.ownPlayer == opp)
+                {
+                    slot7 = -1.0f;
+                }
+                else if (proj.ownPlayer == bot && selfFlags.HasRemote && proj.GetComponent<RemoteControl>() != null)
+                {
+                    slot7 = 0.5f;
+                }
+                else
+                {
+                    continue;
+                }
+
+                Vector2 bPos = UnityToSimPos(proj.transform.position);
+                Vector2 bVel = UnityToSimVec(GetBulletVelocity(proj, out _));
+
+                PushCandidate(
+                    ref count,
+                    Clamp((bPos.x - pPos.x) / 36f, -1.5f, 1.5f),
+                    Clamp((bPos.y - pPos.y) / 22f, -1.5f, 1.5f),
+                    Clamp((bVel.x - pVel.x) / 60f, -1.5f, 1.5f),
+                    Clamp((bVel.y - pVel.y) / 60f, -1.5f, 1.5f),
+                    Clamp(proj.damage / 100f, 0f, 2f),
+                    0f,
+                    0f,
+                    slot7);
+            }
+
+            if (count <= NeuralNet.MAX_OBJECTS)
+            {
+                if (count > 0)
+                    Array.Copy(_candFeats, 0, dstFlat, 0, count * NeuralNet.OBJ_FEAT_DIM);
+                return count;
+            }
+
+            // Keep the nearest MAX_OBJECTS (64) by normalized squared distance (zero-GC insertion/selection)
+            for (int i = 0; i < count; i++)
+                _candOrder[i] = i;
+
+            for (int i = 0; i < NeuralNet.MAX_OBJECTS; i++)
+            {
+                int bestIdx = i;
+                float bestD = _candDistSq[_candOrder[i]];
+                for (int j = i + 1; j < count; j++)
+                {
+                    float d = _candDistSq[_candOrder[j]];
+                    if (d < bestD)
+                    {
+                        bestD = d;
+                        bestIdx = j;
+                    }
+                }
+                if (bestIdx != i)
+                {
+                    int tmp = _candOrder[i];
+                    _candOrder[i] = _candOrder[bestIdx];
+                    _candOrder[bestIdx] = tmp;
+                }
+                int srcOff = _candOrder[i] * NeuralNet.OBJ_FEAT_DIM;
+                int dstOff = i * NeuralNet.OBJ_FEAT_DIM;
+                for (int k = 0; k < NeuralNet.OBJ_FEAT_DIM; k++)
+                    dstFlat[dstOff + k] = _candFeats[srcOff + k];
+            }
+
+            return NeuralNet.MAX_OBJECTS;
+        }
+
+        private void PushCandidate(
+            ref int count,
+            float f0, float f1, float f2, float f3,
+            float f4, float f5, float f6, float f7)
+        {
+            int off = count * NeuralNet.OBJ_FEAT_DIM;
+            _candFeats[off + 0] = f0;
+            _candFeats[off + 1] = f1;
+            _candFeats[off + 2] = f2;
+            _candFeats[off + 3] = f3;
+            _candFeats[off + 4] = f4;
+            _candFeats[off + 5] = f5;
+            _candFeats[off + 6] = f6;
+            _candFeats[off + 7] = f7;
+            _candDistSq[count] = f0 * f0 + f1 * f1;
+            count++;
+        }
+
+        private static float GetWorldSize(Collider2D col, Transform tr)
+        {
+            if (col != null)
+            {
+                Vector3 sz = col.bounds.size;
+                return Mathf.Max(sz.x, sz.y);
+            }
+            Vector3 s = tr.lossyScale;
+            return Mathf.Max(Mathf.Abs(s.x), Mathf.Abs(s.y));
+        }
+
+        private static bool TryGetRopeEndpoints(CachedRope cr, out Vector3 start, out Vector3 end, out bool intact)
+        {
+            start = Vector3.zero;
+            end = Vector3.zero;
+            intact = false;
+
+            if (cr.Rope == null || !cr.Rope.gameObject.activeInHierarchy)
+                return false;
+
+            LineRenderer lr = cr.Lr;
+            if (lr != null && lr.positionCount >= 2)
+            {
+                start = lr.GetPosition(0);
+                end = lr.GetPosition(1);
+                intact = lr.enabled;
+            }
+            else if (cr.Rope.transform.childCount > 0)
+            {
+                start = cr.Rope.transform.position;
+                end = cr.Rope.transform.GetChild(0).position;
+                intact = true;
+            }
+            else
+            {
+                return false;
+            }
+
+            if (intact && FiRopeJoint != null)
+            {
+                var joint = FiRopeJoint.GetValue(cr.Rope) as AnchoredJoint2D;
+                if (joint != null)
+                {
+                    if ((joint.attachedRigidbody != null && !joint.attachedRigidbody.gameObject.activeSelf) ||
+                        (joint.connectedBody != null && !joint.connectedBody.gameObject.activeSelf))
+                    {
+                        intact = false;
+                    }
+                }
+            }
+
+            return true;
+        }
+
         private static void WriteBuildFlags(float[] obs, int offset, BuildThreatFlags f)
         {
             obs[offset + 0] = f.HasRemote ? 1f : 0f;
@@ -496,7 +962,6 @@ namespace RoundsNeuralBot
         private static bool IsEmpowered(Player player, CharacterData data, BuildThreatFlags flags)
         {
             if (!flags.HasEmpower || data.block == null) return false;
-            // Empower is active right after blocking until next shot; approximate cleanly via sinceBlock window
             return data.block.sinceBlock < 3.0f && data.block.sinceBlock >= 0f;
         }
 
@@ -532,7 +997,6 @@ namespace RoundsNeuralBot
                 if (val is LayerMask lm && lm.value != 0)
                     return lm.value;
             }
-            // Fallback: Default + Ground/Map layers (exclude Player & IgnoreRaycast)
             int mask = LayerMask.GetMask("Default", "Ground", "Map", "Wall");
             return mask != 0 ? mask : ~(1 << 2);
         }

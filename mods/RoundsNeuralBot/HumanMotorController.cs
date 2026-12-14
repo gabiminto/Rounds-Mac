@@ -12,8 +12,8 @@ namespace RoundsNeuralBot
 
     /// <summary>
     /// Human-like motor controller matching layer2-arena's HumanMotorState & apply_neural_decision:
-    /// - 60 Hz observation ring buffer capture
-    /// - 15 Hz (66.7 ms) neural policy decision cadence using reaction-delayed observations
+    /// - 60 Hz observation + dynamic object ring buffer capture
+    /// - 15 Hz (66.7 ms) v3 neural policy decision cadence using reaction-delayed observations & objects
     /// - Relative lead-angle aiming around delayed opponent bearing
     /// - 10.5 rad/s aim slew-rate clamping + Ornstein-Uhlenbeck micro-jitter
     /// - Remote bullet steering around delayed opponent position
@@ -24,13 +24,12 @@ namespace RoundsNeuralBot
         private const float SIM_DT = 1f / 60f;
         private const float DECISION_INTERVAL = 4f * SIM_DT; // 15 Hz (66.67 ms)
         private const float MAX_AIM_SLEW_RAD_PER_SEC = 10.5f;
-        private const float MAX_AIM_SLEW_PER_60HZ_TICK = MAX_AIM_SLEW_RAD_PER_SEC * SIM_DT; // 0.175 rad/tick
         private const float HALF_PI = Mathf.PI * 0.5f;
 
         private readonly RoundsObsExtractor _extractor = new RoundsObsExtractor();
         private readonly float[] _outBuf = new float[NeuralNet.OUT_DIM];
         private readonly float[] _prevDelayedObs = new float[NeuralNet.BASE_OBS_DIM];
-        private readonly float[] _obs160 = new float[NeuralNet.OBS_DIM];
+        private readonly float[] _obs136 = new float[NeuralNet.OBS_DIM];
         private bool _hasPrevObs;
         private readonly System.Random _rng = new System.Random();
 
@@ -141,7 +140,7 @@ namespace RoundsNeuralBot
                 return;
             }
 
-            // 1. Capture 60 Hz observation into reaction-delay ring buffer
+            // 1. Capture 60 Hz observation + dynamic objects into reaction-delay ring buffer
             _obsAccum += dt;
             int obsSteps = 0;
             while (_obsAccum >= SIM_DT && obsSteps < 3)
@@ -151,24 +150,23 @@ namespace RoundsNeuralBot
                 obsSteps++;
             }
 
-            // 2. Run 15 Hz neural decision using ONLY reaction-delayed observation
+            // 2. Run 15 Hz neural decision using ONLY reaction-delayed observation & object list
             _decisionAccum += dt;
             if (_decisionAccum >= DECISION_INTERVAL)
             {
                 _decisionAccum %= DECISION_INTERVAL;
                 int delayTicks = GetReactionDelayTicks(preset);
                 float[] delayedObs = _extractor.GetDelayedObs(delayTicks);
+                _extractor.GetDelayedObjects(delayTicks, out float[] delayedObjects, out int delayedObjCount);
 
-                Array.Copy(delayedObs, 0, _obs160, 0, NeuralNet.BASE_OBS_DIM);
-                for (int k = 0; k < NeuralNet.BASE_OBS_DIM; k++)
-                {
-                    _obs160[NeuralNet.BASE_OBS_DIM + k] = _hasPrevObs ? (delayedObs[k] - _prevDelayedObs[k]) : 0f;
-                }
+                RoundsObsExtractor.BuildObs136(delayedObs, _prevDelayedObs, _hasPrevObs, _obs136);
                 Array.Copy(delayedObs, 0, _prevDelayedObs, 0, NeuralNet.BASE_OBS_DIM);
                 _hasPrevObs = true;
 
                 net.ActDeterministic(
-                    _obs160,
+                    _obs136,
+                    delayedObjects,
+                    delayedObjCount,
                     _outBuf,
                     out float moveX,
                     out float aimLeadNorm,

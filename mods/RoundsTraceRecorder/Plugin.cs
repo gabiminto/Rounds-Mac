@@ -14,7 +14,7 @@ namespace RoundsTraceRecorder
     {
         public const string PluginGuid = "com.rounds.tracerecorder";
         public const string PluginName = "ROUNDS Trace Recorder";
-        public const string PluginVersion = "1.0.0";
+        public const string PluginVersion = "1.1.0";
 
         // True 1:1 ROUNDS world units (71.12 x 40.0, Y-down) matching calibrated layer2-arena
         public const float ArenaHalfW = 35.56f;
@@ -32,6 +32,29 @@ namespace RoundsTraceRecorder
         private static AccessTools.FieldRef<Gun, GunAmmo> _gunAmmoRef;
         private static AccessTools.FieldRef<GunAmmo, int> _currentAmmoRef;
         private static AccessTools.FieldRef<ProjectileHit, MoveTransform> _projMoveRef;
+        private static AccessTools.FieldRef<MapObjet_Rope, AnchoredJoint2D> _ropeJointRef;
+
+        private struct CachedMapBlock
+        {
+            public GameObject Go;
+            public Transform Tr;
+            public Collider2D Col;
+            public byte Kind;
+        }
+
+        private struct CachedMapHazard
+        {
+            public GameObject Go;
+            public Transform Tr;
+            public Collider2D Col;
+            public byte Kind;
+        }
+
+        private struct CachedMapRope
+        {
+            public MapObjet_Rope Rope;
+            public LineRenderer Lr;
+        }
 
         private Harmony _harmony;
         private TraceBuffer _buffer;
@@ -42,6 +65,14 @@ namespace RoundsTraceRecorder
         // Fixed-size active projectile tracker (zero FindObjectsOfType, zero per-frame alloc)
         private readonly ProjectileHit[] _activeProjectiles = new ProjectileHit[64];
         private int _activeProjCount;
+
+        // Cached per-map dynamic objects (populated ONCE when MapManager.instance.currentMap.Map changes -> 0 alloc in FixedUpdate)
+        private readonly CachedMapBlock[] _cachedBlocks = new CachedMapBlock[TraceFrame.MaxBlocks];
+        private int _cachedBlockCount;
+        private readonly CachedMapHazard[] _cachedHazards = new CachedMapHazard[TraceFrame.MaxHazards];
+        private int _cachedHazardCount;
+        private readonly CachedMapRope[] _cachedRopes = new CachedMapRope[TraceFrame.MaxRopes];
+        private int _cachedRopeCount;
 
         // Cached per-round metadata (updated only when map or card count changes -> 0 alloc in steady state)
         private string _cachedMapName = "Unknown";
@@ -118,6 +149,9 @@ namespace RoundsTraceRecorder
 
             try { _projMoveRef = AccessTools.FieldRefAccess<ProjectileHit, MoveTransform>("move"); }
             catch { _projMoveRef = null; }
+
+            try { _ropeJointRef = AccessTools.FieldRefAccess<MapObjet_Rope, AnchoredJoint2D>("joint"); }
+            catch { _ropeJointRef = null; }
         }
 
         private void OnDestroy()
@@ -213,6 +247,9 @@ namespace RoundsTraceRecorder
         private void InvalidateMetadataCache()
         {
             _cachedMapObj = null;
+            _cachedBlockCount = 0;
+            _cachedHazardCount = 0;
+            _cachedRopeCount = 0;
             _cachedP0CardCount = -1;
             _cachedP1CardCount = -1;
         }
@@ -240,6 +277,7 @@ namespace RoundsTraceRecorder
             FillPlayerSample(p0, p0.data, out frame.P0);
             FillPlayerSample(p1, p1.data, out frame.P1);
             FillBullets(ref frame, p0, p1);
+            FillMapObjects(ref frame);
         }
 
         private void RefreshMetadataIfChanged(CharacterData d0, CharacterData d1)
@@ -247,15 +285,17 @@ namespace RoundsTraceRecorder
             MapManager mm = MapManager.instance;
             if (mm != null && mm.currentMap != null && mm.currentMap.Map != null)
             {
-                UnityEngine.Object mapObj = mm.currentMap.Map;
-                if (!ReferenceEquals(mapObj, _cachedMapObj))
+                Map map = mm.currentMap.Map;
+                if (!ReferenceEquals(map, _cachedMapObj))
                 {
-                    _cachedMapObj = mapObj;
+                    _cachedMapObj = map;
                     string sceneName = mm.currentMap.Scene.IsValid() ? mm.currentMap.Scene.name : null;
-                    string raw = !string.IsNullOrEmpty(sceneName) ? sceneName : (mapObj.name ?? "Unknown");
+                    string raw = !string.IsNullOrEmpty(sceneName) ? sceneName : (map.name ?? "Unknown");
                     if (raw.EndsWith("(Clone)", StringComparison.Ordinal))
                         raw = raw.Substring(0, raw.Length - 7).Trim();
                     _cachedMapName = string.IsNullOrEmpty(raw) ? "Unknown" : raw;
+
+                    CacheMapDynamicObjects(map);
                 }
             }
 
@@ -274,6 +314,241 @@ namespace RoundsTraceRecorder
                 _cachedP1CardCount = n1;
                 _cachedP1Cards = SnapshotCardNames(c1);
             }
+        }
+
+        private void CacheMapDynamicObjects(Map map)
+        {
+            _cachedHazardCount = 0;
+            _cachedBlockCount = 0;
+            _cachedRopeCount = 0;
+
+            if (map == null)
+                return;
+
+            var seenHazards = new HashSet<GameObject>();
+
+            DamageBox[] dmgBoxes = map.GetComponentsInChildren<DamageBox>(true);
+            for (int i = 0; i < dmgBoxes.Length && _cachedHazardCount < TraceFrame.MaxHazards; i++)
+            {
+                DamageBox db = dmgBoxes[i];
+                if (db == null) continue;
+                GameObject go = db.gameObject;
+                if (!seenHazards.Add(go)) continue;
+                _cachedHazards[_cachedHazardCount++] = new CachedMapHazard
+                {
+                    Go = go,
+                    Tr = db.transform,
+                    Col = db.GetComponent<Collider2D>(),
+                    Kind = HazardSample.KindDamage
+                };
+            }
+
+            KillBox[] killBoxes = map.GetComponentsInChildren<KillBox>(true);
+            for (int i = 0; i < killBoxes.Length && _cachedHazardCount < TraceFrame.MaxHazards; i++)
+            {
+                KillBox kb = killBoxes[i];
+                if (kb == null) continue;
+                GameObject go = kb.gameObject;
+                if (!seenHazards.Add(go)) continue;
+                _cachedHazards[_cachedHazardCount++] = new CachedMapHazard
+                {
+                    Go = go,
+                    Tr = kb.transform,
+                    Col = kb.GetComponent<Collider2D>(),
+                    Kind = HazardSample.KindKill
+                };
+            }
+
+            var seenBlocks = new HashSet<GameObject>();
+
+            MoveSequence[] movers = map.GetComponentsInChildren<MoveSequence>(true);
+            for (int i = 0; i < movers.Length && _cachedBlockCount < TraceFrame.MaxBlocks; i++)
+            {
+                MoveSequence ms = movers[i];
+                if (ms == null) continue;
+                GameObject go = ms.gameObject;
+                if (seenHazards.Contains(go) || !seenBlocks.Add(go)) continue;
+                _cachedBlocks[_cachedBlockCount++] = new CachedMapBlock
+                {
+                    Go = go,
+                    Tr = ms.transform,
+                    Col = ms.GetComponent<Collider2D>(),
+                    Kind = BlockSample.KindMoving
+                };
+            }
+
+            Destructible[] destructibles = map.GetComponentsInChildren<Destructible>(true);
+            for (int i = 0; i < destructibles.Length && _cachedBlockCount < TraceFrame.MaxBlocks; i++)
+            {
+                Destructible ds = destructibles[i];
+                if (ds == null) continue;
+                GameObject go = ds.gameObject;
+                if (seenHazards.Contains(go) || !seenBlocks.Add(go)) continue;
+                _cachedBlocks[_cachedBlockCount++] = new CachedMapBlock
+                {
+                    Go = go,
+                    Tr = ds.transform,
+                    Col = ds.GetComponent<Collider2D>(),
+                    Kind = BlockSample.KindBreakable
+                };
+            }
+
+            Rigidbody2D[] rbs = map.GetComponentsInChildren<Rigidbody2D>(true);
+            for (int i = 0; i < rbs.Length && _cachedBlockCount < TraceFrame.MaxBlocks; i++)
+            {
+                Rigidbody2D rb = rbs[i];
+                if (rb == null || rb.bodyType != RigidbodyType2D.Dynamic) continue;
+                GameObject go = rb.gameObject;
+                if (seenHazards.Contains(go) || !seenBlocks.Add(go)) continue;
+                if (go.GetComponent<Player>() != null || go.GetComponent<CharacterData>() != null) continue;
+                _cachedBlocks[_cachedBlockCount++] = new CachedMapBlock
+                {
+                    Go = go,
+                    Tr = rb.transform,
+                    Col = rb.GetComponent<Collider2D>(),
+                    Kind = BlockSample.KindMoveable
+                };
+            }
+
+            MapObjet_Rope[] ropes = map.GetComponentsInChildren<MapObjet_Rope>(true);
+            for (int i = 0; i < ropes.Length && _cachedRopeCount < TraceFrame.MaxRopes; i++)
+            {
+                MapObjet_Rope rope = ropes[i];
+                if (rope == null) continue;
+                _cachedRopes[_cachedRopeCount++] = new CachedMapRope
+                {
+                    Rope = rope,
+                    Lr = rope.GetComponent<LineRenderer>()
+                };
+            }
+        }
+
+        private void FillMapObjects(ref TraceFrame frame)
+        {
+            // Dynamic / moving / breakable / moveable blocks
+            int bw = 0;
+            for (int i = 0; i < _cachedBlockCount; i++)
+            {
+                CachedMapBlock cb = _cachedBlocks[i];
+                if (cb.Go == null || cb.Tr == null) continue;
+
+                bool alive = cb.Go.activeInHierarchy;
+                Vector3 pos;
+                float w;
+                float h;
+                if (alive && cb.Col != null)
+                {
+                    Bounds b = cb.Col.bounds;
+                    pos = b.center;
+                    w = b.size.x;
+                    h = b.size.y;
+                }
+                else
+                {
+                    pos = cb.Tr.position;
+                    Vector3 s = cb.Tr.lossyScale;
+                    w = Mathf.Abs(s.x);
+                    h = Mathf.Abs(s.y);
+                }
+
+                BlockSample bs;
+                bs.X = pos.x + ArenaHalfW;
+                bs.Y = ArenaHalfH - pos.y;
+                bs.W = w;
+                bs.H = h;
+                bs.Rot = -cb.Tr.eulerAngles.z;
+                bs.Kind = cb.Kind;
+                bs.Alive = alive;
+                frame.SetBlock(bw++, in bs);
+            }
+            frame.BlockCount = bw;
+
+            // Active DamageBox / KillBox hazards
+            int hw = 0;
+            for (int i = 0; i < _cachedHazardCount; i++)
+            {
+                CachedMapHazard ch = _cachedHazards[i];
+                if (ch.Go == null || ch.Tr == null || !ch.Go.activeInHierarchy) continue;
+
+                Vector3 pos;
+                float r;
+                if (ch.Col != null)
+                {
+                    Bounds b = ch.Col.bounds;
+                    pos = b.center;
+                    r = 0.5f * Mathf.Max(b.size.x, b.size.y);
+                }
+                else
+                {
+                    pos = ch.Tr.position;
+                    Vector3 s = ch.Tr.lossyScale;
+                    r = 0.5f * Mathf.Max(Mathf.Abs(s.x), Mathf.Abs(s.y));
+                }
+
+                HazardSample hs;
+                hs.X = pos.x + ArenaHalfW;
+                hs.Y = ArenaHalfH - pos.y;
+                hs.R = r;
+                hs.Kind = ch.Kind;
+                frame.SetHazard(hw++, in hs);
+            }
+            frame.HazardCount = hw;
+
+            // Ropes / tethers
+            int rw = 0;
+            for (int i = 0; i < _cachedRopeCount; i++)
+            {
+                CachedMapRope cr = _cachedRopes[i];
+                if (cr.Rope == null) continue;
+
+                Vector3 p0;
+                Vector3 p1;
+                bool intact;
+                if (!cr.Rope.gameObject.activeInHierarchy)
+                {
+                    p0 = cr.Rope.transform.position;
+                    p1 = cr.Rope.transform.childCount > 0 ? cr.Rope.transform.GetChild(0).position : p0;
+                    intact = false;
+                }
+                else if (cr.Lr != null && cr.Lr.positionCount >= 2)
+                {
+                    p0 = cr.Lr.GetPosition(0);
+                    p1 = cr.Lr.GetPosition(1);
+                    intact = cr.Lr.enabled;
+                }
+                else if (cr.Rope.transform.childCount > 0)
+                {
+                    p0 = cr.Rope.transform.position;
+                    p1 = cr.Rope.transform.GetChild(0).position;
+                    intact = true;
+                }
+                else
+                {
+                    continue;
+                }
+
+                if (intact && _ropeJointRef != null)
+                {
+                    AnchoredJoint2D joint = _ropeJointRef(cr.Rope);
+                    if (joint != null)
+                    {
+                        if ((joint.attachedRigidbody != null && !joint.attachedRigidbody.gameObject.activeSelf) ||
+                            (joint.connectedBody != null && !joint.connectedBody.gameObject.activeSelf))
+                        {
+                            intact = false;
+                        }
+                    }
+                }
+
+                RopeSample rs;
+                rs.X0 = p0.x + ArenaHalfW;
+                rs.Y0 = ArenaHalfH - p0.y;
+                rs.X1 = p1.x + ArenaHalfW;
+                rs.Y1 = ArenaHalfH - p1.y;
+                rs.Intact = intact;
+                frame.SetRope(rw++, in rs);
+            }
+            frame.RopeCount = rw;
         }
 
         private static string[] SnapshotCardNames(List<CardInfo> cards)

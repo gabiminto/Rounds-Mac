@@ -43,19 +43,233 @@ namespace RoundsTraceRecorder
         public int Owner;
     }
 
+    public struct BlockSample
+    {
+        public const byte KindMoveable = 0;
+        public const byte KindBreakable = 1;
+        public const byte KindMoving = 2;
+
+        public float X;
+        public float Y;
+        public float W;
+        public float H;
+        public float Rot;
+        public byte Kind;
+        public bool Alive;
+    }
+
+    public struct HazardSample
+    {
+        public const byte KindDamage = 0;
+        public const byte KindKill = 1;
+
+        public float X;
+        public float Y;
+        public float R;
+        public byte Kind;
+    }
+
+    public struct RopeSample
+    {
+        public float X0;
+        public float Y0;
+        public float X1;
+        public float Y1;
+        public bool Intact;
+    }
+
+    public struct BlockArray8
+    {
+        public BlockSample E0, E1, E2, E3, E4, E5, E6, E7;
+
+        public void Set(int i, in BlockSample v)
+        {
+            switch (i)
+            {
+                case 0: E0 = v; break;
+                case 1: E1 = v; break;
+                case 2: E2 = v; break;
+                case 3: E3 = v; break;
+                case 4: E4 = v; break;
+                case 5: E5 = v; break;
+                case 6: E6 = v; break;
+                case 7: E7 = v; break;
+            }
+        }
+
+        public BlockSample Get(int i)
+        {
+            switch (i)
+            {
+                case 0: return E0;
+                case 1: return E1;
+                case 2: return E2;
+                case 3: return E3;
+                case 4: return E4;
+                case 5: return E5;
+                case 6: return E6;
+                case 7: return E7;
+                default: return default;
+            }
+        }
+    }
+
+    public struct BlockArray48
+    {
+        public BlockArray8 G0, G1, G2, G3, G4, G5;
+
+        public void Set(int index, in BlockSample v)
+        {
+            int g = index >> 3;
+            int r = index & 7;
+            switch (g)
+            {
+                case 0: G0.Set(r, in v); break;
+                case 1: G1.Set(r, in v); break;
+                case 2: G2.Set(r, in v); break;
+                case 3: G3.Set(r, in v); break;
+                case 4: G4.Set(r, in v); break;
+                case 5: G5.Set(r, in v); break;
+            }
+        }
+
+        public BlockSample Get(int index)
+        {
+            int g = index >> 3;
+            int r = index & 7;
+            switch (g)
+            {
+                case 0: return G0.Get(r);
+                case 1: return G1.Get(r);
+                case 2: return G2.Get(r);
+                case 3: return G3.Get(r);
+                case 4: return G4.Get(r);
+                case 5: return G5.Get(r);
+                default: return default;
+            }
+        }
+    }
+
+    public struct HazardArray8
+    {
+        public HazardSample E0, E1, E2, E3, E4, E5, E6, E7;
+
+        public void Set(int i, in HazardSample v)
+        {
+            switch (i)
+            {
+                case 0: E0 = v; break;
+                case 1: E1 = v; break;
+                case 2: E2 = v; break;
+                case 3: E3 = v; break;
+                case 4: E4 = v; break;
+                case 5: E5 = v; break;
+                case 6: E6 = v; break;
+                case 7: E7 = v; break;
+            }
+        }
+
+        public HazardSample Get(int i)
+        {
+            switch (i)
+            {
+                case 0: return E0;
+                case 1: return E1;
+                case 2: return E2;
+                case 3: return E3;
+                case 4: return E4;
+                case 5: return E5;
+                case 6: return E6;
+                case 7: return E7;
+                default: return default;
+            }
+        }
+    }
+
+    public struct HazardArray16
+    {
+        public HazardArray8 G0, G1;
+
+        public void Set(int index, in HazardSample v)
+        {
+            if ((index & 8) == 0) G0.Set(index & 7, in v);
+            else G1.Set(index & 7, in v);
+        }
+
+        public HazardSample Get(int index)
+        {
+            return (index & 8) == 0 ? G0.Get(index & 7) : G1.Get(index & 7);
+        }
+    }
+
+    public struct RopeArray8
+    {
+        public RopeSample E0, E1, E2, E3, E4, E5, E6, E7;
+
+        public void Set(int i, in RopeSample v)
+        {
+            switch (i)
+            {
+                case 0: E0 = v; break;
+                case 1: E1 = v; break;
+                case 2: E2 = v; break;
+                case 3: E3 = v; break;
+                case 4: E4 = v; break;
+                case 5: E5 = v; break;
+                case 6: E6 = v; break;
+                case 7: E7 = v; break;
+            }
+        }
+
+        public RopeSample Get(int i)
+        {
+            switch (i)
+            {
+                case 0: return E0;
+                case 1: return E1;
+                case 2: return E2;
+                case 3: return E3;
+                case 4: return E4;
+                case 5: return E5;
+                case 6: return E6;
+                case 7: return E7;
+                default: return default;
+            }
+        }
+    }
+
+    public struct RopeArray16
+    {
+        public RopeArray8 G0, G1;
+
+        public void Set(int index, in RopeSample v)
+        {
+            if ((index & 8) == 0) G0.Set(index & 7, in v);
+            else G1.Set(index & 7, in v);
+        }
+
+        public RopeSample Get(int index)
+        {
+            return (index & 8) == 0 ? G0.Get(index & 7) : G1.Get(index & 7);
+        }
+    }
+
     /// <summary>
-    /// Pure value-type 60 Hz frame snapshot with 12 fixed inline bullet slots.
+    /// Pure value-type 60 Hz frame snapshot with fixed inline bullet, dynamic block, hazard, and rope slots.
     /// Zero heap references -> zero GC allocations and zero GC scan overhead.
     /// </summary>
     public struct TraceFrame
     {
         public const int MaxBullets = 12;
+        public const int MaxBlocks = 48;
+        public const int MaxHazards = 16;
+        public const int MaxRopes = 16;
 
         public int Tick;
         public PlayerSample P0;
         public PlayerSample P1;
-        public int BulletCount;
 
+        public int BulletCount;
         public BulletSample B0;
         public BulletSample B1;
         public BulletSample B2;
@@ -68,6 +282,15 @@ namespace RoundsTraceRecorder
         public BulletSample B9;
         public BulletSample B10;
         public BulletSample B11;
+
+        public int BlockCount;
+        public BlockArray48 Blocks;
+
+        public int HazardCount;
+        public HazardArray16 Hazards;
+
+        public int RopeCount;
+        public RopeArray16 Ropes;
 
         public void SetBullet(int index, in BulletSample b)
         {
@@ -106,6 +329,39 @@ namespace RoundsTraceRecorder
                 case 11: return B11;
                 default: return default;
             }
+        }
+
+        public void SetBlock(int index, in BlockSample b)
+        {
+            if ((uint)index < MaxBlocks)
+                Blocks.Set(index, in b);
+        }
+
+        public BlockSample GetBlock(int index)
+        {
+            return (uint)index < MaxBlocks ? Blocks.Get(index) : default;
+        }
+
+        public void SetHazard(int index, in HazardSample h)
+        {
+            if ((uint)index < MaxHazards)
+                Hazards.Set(index, in h);
+        }
+
+        public HazardSample GetHazard(int index)
+        {
+            return (uint)index < MaxHazards ? Hazards.Get(index) : default;
+        }
+
+        public void SetRope(int index, in RopeSample r)
+        {
+            if ((uint)index < MaxRopes)
+                Ropes.Set(index, in r);
+        }
+
+        public RopeSample GetRope(int index)
+        {
+            return (uint)index < MaxRopes ? Ropes.Get(index) : default;
         }
     }
 
@@ -152,7 +408,7 @@ namespace RoundsTraceRecorder
 
         /// <summary>
         /// Reserves the next TraceFrame slot by ref with zero allocations.
-        /// Caller fills Tick, P0, P1, BulletCount, and SetBullet().
+        /// Caller fills Tick, P0, P1, BulletCount, BlockCount, HazardCount, RopeCount, and samples.
         /// </summary>
         public ref TraceFrame BeginCaptureSlot()
         {
@@ -168,6 +424,9 @@ namespace RoundsTraceRecorder
                 _count++;
             }
             _frames[idx].BulletCount = 0;
+            _frames[idx].BlockCount = 0;
+            _frames[idx].HazardCount = 0;
+            _frames[idx].RopeCount = 0;
             return ref _frames[idx];
         }
 
@@ -312,7 +571,7 @@ namespace RoundsTraceRecorder
 
         private void WorkerLoop()
         {
-            var sb = new StringBuilder(1024);
+            var sb = new StringBuilder(2048);
             while (true)
             {
                 while (_queue.TryDequeue(out TraceBatch batch))
@@ -415,7 +674,7 @@ namespace RoundsTraceRecorder
             string[] p0Cards,
             string[] p1Cards)
         {
-            var sb = new StringBuilder(512);
+            var sb = new StringBuilder(1024);
             FormatFrameJson(
                 sb,
                 in frame,
@@ -433,7 +692,7 @@ namespace RoundsTraceRecorder
             string p1CardsJson)
         {
             sb.Clear();
-            sb.Append("{\"tick\":");
+            sb.Append("{\"t\":");
             sb.Append(f.Tick);
             sb.Append(",\"map\":\"");
             sb.Append(escapedMap);
@@ -465,8 +724,98 @@ namespace RoundsTraceRecorder
                 sb.Append(b.Owner);
                 sb.Append('}');
             }
+            sb.Append(']');
 
-            sb.Append("]}");
+            int blkc = f.BlockCount;
+            if (blkc > TraceFrame.MaxBlocks) blkc = TraceFrame.MaxBlocks;
+            if (blkc > 0)
+            {
+                sb.Append(",\"blocks\":[");
+                for (int i = 0; i < blkc; i++)
+                {
+                    if (i > 0) sb.Append(',');
+                    BlockSample blk = f.GetBlock(i);
+                    sb.Append("{\"x\":");
+                    AppendFloat(sb, blk.X);
+                    sb.Append(",\"y\":");
+                    AppendFloat(sb, blk.Y);
+                    sb.Append(",\"w\":");
+                    AppendFloat(sb, blk.W);
+                    sb.Append(",\"h\":");
+                    AppendFloat(sb, blk.H);
+                    sb.Append(",\"rot\":");
+                    AppendFloat(sb, blk.Rot);
+                    sb.Append(",\"kind\":\"");
+                    sb.Append(BlockKindName(blk.Kind));
+                    sb.Append("\",\"alive\":");
+                    sb.Append(blk.Alive ? "true" : "false");
+                    sb.Append('}');
+                }
+                sb.Append(']');
+            }
+
+            int hc = f.HazardCount;
+            if (hc > TraceFrame.MaxHazards) hc = TraceFrame.MaxHazards;
+            if (hc > 0)
+            {
+                sb.Append(",\"hazards\":[");
+                for (int i = 0; i < hc; i++)
+                {
+                    if (i > 0) sb.Append(',');
+                    HazardSample hz = f.GetHazard(i);
+                    sb.Append("{\"x\":");
+                    AppendFloat(sb, hz.X);
+                    sb.Append(",\"y\":");
+                    AppendFloat(sb, hz.Y);
+                    sb.Append(",\"r\":");
+                    AppendFloat(sb, hz.R);
+                    sb.Append(",\"kind\":\"");
+                    sb.Append(HazardKindName(hz.Kind));
+                    sb.Append("\"}");
+                }
+                sb.Append(']');
+            }
+
+            int rc = f.RopeCount;
+            if (rc > TraceFrame.MaxRopes) rc = TraceFrame.MaxRopes;
+            if (rc > 0)
+            {
+                sb.Append(",\"ropes\":[");
+                for (int i = 0; i < rc; i++)
+                {
+                    if (i > 0) sb.Append(',');
+                    RopeSample rp = f.GetRope(i);
+                    sb.Append("{\"x0\":");
+                    AppendFloat(sb, rp.X0);
+                    sb.Append(",\"y0\":");
+                    AppendFloat(sb, rp.Y0);
+                    sb.Append(",\"x1\":");
+                    AppendFloat(sb, rp.X1);
+                    sb.Append(",\"y1\":");
+                    AppendFloat(sb, rp.Y1);
+                    sb.Append(",\"intact\":");
+                    sb.Append(rp.Intact ? "true" : "false");
+                    sb.Append('}');
+                }
+                sb.Append(']');
+            }
+
+            sb.Append('}');
+        }
+
+        private static string BlockKindName(byte kind)
+        {
+            switch (kind)
+            {
+                case BlockSample.KindMoving: return "moving";
+                case BlockSample.KindBreakable: return "breakable";
+                default: return "moveable";
+            }
+        }
+
+        private static string HazardKindName(byte kind)
+        {
+            return kind == HazardSample.KindKill ? "kill" : "damage";
         }
 
         private static void AppendPlayerJson(StringBuilder sb, in PlayerSample p, string cardsJson)
