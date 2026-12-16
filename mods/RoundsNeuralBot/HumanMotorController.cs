@@ -189,8 +189,8 @@ namespace RoundsNeuralBot
                 // Remote bullet cursor around delayed opponent position
                 float delayedOx = delayedObs[0] * _extractor.ArenaWidth + delayedDx;
                 float delayedOy = delayedObs[1] * _extractor.ArenaHeight + delayedDy;
-                float steerSimX = Mathf.Clamp(delayedOx + Mathf.Clamp(remoteDx, -1f, 1f) * 14f, 1f, _extractor.ArenaWidth - 1f);
-                float steerSimY = Mathf.Clamp(delayedOy + Mathf.Clamp(remoteDy, -1f, 1f) * 10f, 1f, _extractor.ArenaHeight - 1f);
+                float steerSimX = Mathf.Clamp(delayedOx + Mathf.Clamp(remoteDx, -1f, 1f) * 28f, 1f, _extractor.ArenaWidth - 1f);
+                float steerSimY = Mathf.Clamp(delayedOy + Mathf.Clamp(remoteDy, -1f, 1f) * 18f, 1f, _extractor.ArenaHeight - 1f);
                 _remoteTargetUnity = _extractor.SimToUnityPos(steerSimX, steerSimY);
                 _hasRemoteTarget = _extractor.HasActiveOwnRemoteBullet;
 
@@ -212,11 +212,11 @@ namespace RoundsNeuralBot
             _baseAimAngle = WrapAngle(_baseAimAngle + slew);
 
             float turnFrac = Mathf.Clamp01(Mathf.Abs(slew) / Mathf.Max(maxSlew, 1e-5f));
-            float sigma = 0.025f * (1f + 0.5f * turnFrac) * Mathf.Sqrt(dt / SIM_DT);
+            float sigma = 0.004f * (1f + 0.5f * turnFrac) * Mathf.Sqrt(dt / SIM_DT);
             float noise = SampleStandardNormal();
-            float decay = 0.25f * (dt / SIM_DT);
+            float decay = 0.08f * (dt / SIM_DT);
             _ouJitter += -decay * _ouJitter + sigma * noise;
-            _ouJitter = Mathf.Clamp(_ouJitter, -0.12f, 0.12f);
+            _ouJitter = Mathf.Clamp(_ouJitter, -0.03f, 0.03f);
 
             float actualSimAngle = _baseAimAngle + _ouJitter;
             // Convert SIM (Y-down) aim vector back to Unity (Y-up)
