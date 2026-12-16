@@ -31,6 +31,12 @@ cp "$MOD_DLL" "$STAGE_DIR/payload/RoundsUnlimitedContinue.dll"
 if [[ -f "$NEURAL_BOT_DLL" ]]; then
   cp "$NEURAL_BOT_DLL" "$STAGE_DIR/payload/RoundsNeuralBot.dll"
 fi
+if [[ -f "$ROOT_DIR/mods/RoundsNeuralBot/Payloads/best.json" ]]; then
+  cp "$ROOT_DIR/mods/RoundsNeuralBot/Payloads/best.json" "$STAGE_DIR/payload/best.json"
+fi
+if [[ -f "$ROOT_DIR/mods/RoundsNeuralBot/Payloads/card-synergies.json" ]]; then
+  cp "$ROOT_DIR/mods/RoundsNeuralBot/Payloads/card-synergies.json" "$STAGE_DIR/payload/card-synergies.json"
+fi
 if [[ -f "$TRACE_RECORDER_DLL" ]]; then
   cp "$TRACE_RECORDER_DLL" "$STAGE_DIR/payload/RoundsTraceRecorder.dll"
 fi

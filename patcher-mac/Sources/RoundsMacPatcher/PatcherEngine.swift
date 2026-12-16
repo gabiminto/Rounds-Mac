@@ -951,6 +951,14 @@ final class PatcherEngine {
                 if fm.fileExists(atPath: disabledDest.path) {
                     try? fm.removeItem(at: disabledDest)
                 }
+                let botCfgDir = pluginsDir.deletingLastPathComponent().appendingPathComponent("config/RoundsNeuralBot")
+                try fm.createDirectory(at: botCfgDir, withIntermediateDirectories: true)
+                if let modelSrc = payloadFile(bundledName: "best.json", devRelativePath: "mods/RoundsNeuralBot/Payloads/best.json") {
+                    try replaceFile(from: modelSrc, to: botCfgDir.appendingPathComponent("best.json"))
+                }
+                if let synSrc = payloadFile(bundledName: "card-synergies.json", devRelativePath: "mods/RoundsNeuralBot/Payloads/card-synergies.json") {
+                    try replaceFile(from: synSrc, to: botCfgDir.appendingPathComponent("card-synergies.json"))
+                }
             }
         } else {
             if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }

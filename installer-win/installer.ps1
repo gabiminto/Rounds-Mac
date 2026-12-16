@@ -30,6 +30,8 @@ $PayloadDir  = Join-Path $ScriptDir "payload"
 $BepInExZip  = Join-Path $PayloadDir "BepInEx_win_x64.zip"
 $ModDll       = Join-Path $PayloadDir "RoundsUnlimitedContinue.dll"
 $NeuralBotDll     = Join-Path $PayloadDir "RoundsNeuralBot.dll"
+$NeuralBestJson   = Join-Path $PayloadDir "best.json"
+$NeuralSynJson    = Join-Path $PayloadDir "card-synergies.json"
 $TraceRecorderDll = Join-Path $PayloadDir "RoundsTraceRecorder.dll"
 $DefaultCfg  = Join-Path $PayloadDir "com.roundsmac.rounds.unlimitedcontinue.cfg"
 
@@ -803,6 +805,17 @@ function Read-SettingsFromUI {
     return $script:CurrentSettings
 }
 
+function Install-NeuralBotAssets([string]$gameDir) {
+    $botCfgDir = Join-Path $gameDir "BepInEx\config\RoundsNeuralBot"
+    New-Item -ItemType Directory -Path $botCfgDir -Force | Out-Null
+    if (Test-Path -LiteralPath $NeuralBestJson) {
+        Copy-Item -LiteralPath $NeuralBestJson -Destination (Join-Path $botCfgDir "best.json") -Force
+    }
+    if (Test-Path -LiteralPath $NeuralSynJson) {
+        Copy-Item -LiteralPath $NeuralSynJson -Destination (Join-Path $botCfgDir "card-synergies.json") -Force
+    }
+}
+
 function Refresh-Status {
     $dir = $txtGamePath.Text.Trim()
     $state = Get-InstallState $dir
@@ -916,6 +929,7 @@ $btnSaveConfig.Add_Click({
             if (Test-Path -LiteralPath $NeuralBotDll) {
                 New-Item -ItemType Directory -Path $pluginsDir -Force | Out-Null
                 Copy-Item -LiteralPath $NeuralBotDll -Destination $botDest -Force
+                Install-NeuralBotAssets $dir
             }
         } elseif (Test-Path -LiteralPath $botDest) {
             Remove-Item -LiteralPath $botDest -Force
@@ -975,6 +989,7 @@ $btnInstall.Add_Click({
         $botDest = Join-Path $pluginsDir "RoundsNeuralBot.dll"
         if ($cfg.InstallNeuralBot -and (Test-Path -LiteralPath $NeuralBotDll)) {
             Copy-Item -LiteralPath $NeuralBotDll -Destination $botDest -Force
+            Install-NeuralBotAssets $dir
         } elseif ((-not $cfg.InstallNeuralBot) -and (Test-Path -LiteralPath $botDest)) {
             Remove-Item -LiteralPath $botDest -Force
         }
