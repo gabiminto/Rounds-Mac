@@ -49,6 +49,12 @@ namespace RoundsNeuralBot
         public LineRenderer Lr;
     }
 
+    internal struct CachedStaticWall
+    {
+        public GameObject Go;
+        public Collider2D Col;
+    }
+
     /// <summary>
     /// Extracts the exact 80-float base observation vector and up to 64 dynamic object features ([8] floats each)
     /// from live Unity ROUNDS state, mapping Unity world coordinates (Y-up) into the simulator's screen coordinate
@@ -57,7 +63,7 @@ namespace RoundsNeuralBot
     internal sealed class RoundsObsExtractor
     {
         public const int RING_SIZE = 32; // Power of 2; supports up to ~533 ms delay at 60 Hz
-        private const int MAX_CANDIDATE_OBJECTS = 128;
+        private const int MAX_CANDIDATE_OBJECTS = 256;
 
         private readonly float[][] _ring = new float[RING_SIZE][];
         private readonly float[][] _objRing = new float[RING_SIZE][];
@@ -69,12 +75,14 @@ namespace RoundsNeuralBot
         private readonly float[] _candFeats = new float[MAX_CANDIDATE_OBJECTS * NeuralNet.OBJ_FEAT_DIM];
         private readonly float[] _candDistSq = new float[MAX_CANDIDATE_OBJECTS];
         private readonly int[] _candOrder = new int[MAX_CANDIDATE_OBJECTS];
+        private static readonly RaycastHit2D[] _rayHits = new RaycastHit2D[16];
 
         // Cached map dynamic objects (rebuilt ONCE per map load when MapManager.instance.currentMap.Map changes)
         private UnityEngine.Object _cachedMapObj;
         private CachedHazard[] _cachedHazards = Array.Empty<CachedHazard>();
         private CachedDynBlock[] _cachedDynBlocks = Array.Empty<CachedDynBlock>();
         private CachedRope[] _cachedRopes = Array.Empty<CachedRope>();
+        private CachedStaticWall[] _cachedStaticWalls = Array.Empty<CachedStaticWall>();
 
         // Cached Reflection FieldInfos for private ROUNDS internals
         private static readonly FieldInfo FiPlayerVelVelocity =
@@ -143,6 +151,7 @@ namespace RoundsNeuralBot
             _cachedHazards = Array.Empty<CachedHazard>();
             _cachedDynBlocks = Array.Empty<CachedDynBlock>();
             _cachedRopes = Array.Empty<CachedRope>();
+            _cachedStaticWalls = Array.Empty<CachedStaticWall>();
             for (int i = 0; i < RING_SIZE; i++)
                 _objCountRing[i] = 0;
         }
@@ -153,7 +162,7 @@ namespace RoundsNeuralBot
             if (cam != null && cam.orthographic && cam.orthographicSize > 1f)
             {
                 float h = cam.orthographicSize * 2f;
-                float w = h * Mathf.Clamp(cam.aspect, 1.2f, 2.5f);
+                float w = h * (ARENA_W / ARENA_H);
                 Vector3 c = cam.transform.position;
                 ArenaWidth = w;
                 ArenaHeight = h;
@@ -393,9 +402,39 @@ namespace RoundsNeuralBot
                 });
             }
 
+            Collider2D[] allCols = map.GetComponentsInChildren<Collider2D>(true);
+            var staticWalls = new List<CachedStaticWall>(allCols.Length);
+            var seenWallCols = new HashSet<Collider2D>();
+            for (int i = 0; i < allCols.Length; i++)
+            {
+                Collider2D col = allCols[i];
+                if (col == null || col.isTrigger) continue;
+                if (!seenWallCols.Add(col)) continue;
+
+                GameObject go = col.gameObject;
+                if (seenHazardGos.Contains(go) || seenBlockGos.Contains(go)) continue;
+                if (col.GetComponentInParent<Player>() != null ||
+                    col.GetComponentInParent<CharacterData>() != null ||
+                    col.GetComponentInParent<SpawnedAttack>() != null ||
+                    col.GetComponentInParent<MapObjet_Rope>() != null)
+                {
+                    continue;
+                }
+
+                Vector3 sz = col.bounds.size;
+                if (sz.x > 80f || sz.y > 50f) continue;
+
+                staticWalls.Add(new CachedStaticWall
+                {
+                    Go = go,
+                    Col = col
+                });
+            }
+
             _cachedHazards = hazards.ToArray();
             _cachedDynBlocks = blocks.ToArray();
             _cachedRopes = ropes.ToArray();
+            _cachedStaticWalls = staticWalls.ToArray();
         }
 
         private void ExtractBase80(
@@ -426,7 +465,7 @@ namespace RoundsNeuralBot
             float dist = Mathf.Sqrt(dx * dx + dy * dy);
 
             int wallMask = GetWallLayerMask(pd);
-            bool hasLos = !Physics2D.Linecast(bot.transform.position, opp.transform.position, wallMask);
+            bool hasLos = HasTerrainLineOfSight(bot.transform.position, opp.transform.position, wallMask);
 
             Gun pGun = pd.weaponHandler != null ? pd.weaponHandler.gun : null;
             Gun oGun = od.weaponHandler != null ? od.weaponHandler.gun : null;
@@ -743,6 +782,39 @@ namespace RoundsNeuralBot
                     slot7);
             }
 
+            // 5. Static map walls/platforms: [dx/36, dy/22, w/36, h/22, max(w,h)/8, 0, -1.0, 0]
+            for (int i = 0; i < _cachedStaticWalls.Length && count < MAX_CANDIDATE_OBJECTS; i++)
+            {
+                CachedStaticWall wall = _cachedStaticWalls[i];
+                if (wall.Col == null || !wall.Col.enabled || wall.Go == null || !wall.Go.activeInHierarchy)
+                    continue;
+
+                Bounds b = wall.Col.bounds;
+                Vector3 c = b.center;
+                Vector3 sz = b.size;
+                if (sz.x > 80f || sz.y > 50f || (sz.x <= 1e-4f && sz.y <= 1e-4f))
+                    continue;
+
+                Vector2 sPos = UnityToSimPos(c);
+                float halfW = sz.x * 0.5f;
+                float halfH = sz.y * 0.5f;
+                float ndx = Mathf.Max(0f, Mathf.Abs(sPos.x - pPos.x) - halfW) / 36f;
+                float ndy = Mathf.Max(0f, Mathf.Abs(sPos.y - pPos.y) - halfH) / 22f;
+                float priorityKey = 100.0f + ndx * ndx + ndy * ndy;
+
+                PushCandidateWithKey(
+                    ref count,
+                    Clamp((sPos.x - pPos.x) / 36f, -1.5f, 1.5f),
+                    Clamp((sPos.y - pPos.y) / 22f, -1.5f, 1.5f),
+                    Clamp(sz.x / 36f, 0f, 2f),
+                    Clamp(sz.y / 22f, 0f, 2f),
+                    Clamp(Mathf.Max(sz.x, sz.y) / 8f, 0f, 2f),
+                    0f,
+                    -1.0f,
+                    0f,
+                    priorityKey);
+            }
+
             if (count <= NeuralNet.MAX_OBJECTS)
             {
                 if (count > 0)
@@ -787,6 +859,15 @@ namespace RoundsNeuralBot
             float f0, float f1, float f2, float f3,
             float f4, float f5, float f6, float f7)
         {
+            PushCandidateWithKey(ref count, f0, f1, f2, f3, f4, f5, f6, f7, f0 * f0 + f1 * f1);
+        }
+
+        private void PushCandidateWithKey(
+            ref int count,
+            float f0, float f1, float f2, float f3,
+            float f4, float f5, float f6, float f7,
+            float distSqKey)
+        {
             int off = count * NeuralNet.OBJ_FEAT_DIM;
             _candFeats[off + 0] = f0;
             _candFeats[off + 1] = f1;
@@ -796,7 +877,7 @@ namespace RoundsNeuralBot
             _candFeats[off + 5] = f5;
             _candFeats[off + 6] = f6;
             _candFeats[off + 7] = f7;
-            _candDistSq[count] = f0 * f0 + f1 * f1;
+            _candDistSq[count] = distSqKey;
             count++;
         }
 
@@ -1001,11 +1082,45 @@ namespace RoundsNeuralBot
             return mask != 0 ? mask : ~(1 << 2);
         }
 
+        private static bool IsTerrainCollider(Collider2D col)
+        {
+            if (col == null || col.isTrigger)
+                return false;
+
+            Transform root = col.transform.root;
+            if (root.GetComponent<Player>() != null || root.GetComponent<SpawnedAttack>() != null)
+                return false;
+
+            if (col.GetComponentInParent<Player>() != null || col.GetComponentInParent<SpawnedAttack>() != null)
+                return false;
+
+            return true;
+        }
+
+        private static bool HasTerrainLineOfSight(Vector2 from, Vector2 to, int mask)
+        {
+            int count = Physics2D.LinecastNonAlloc(from, to, _rayHits, mask);
+            int n = Mathf.Min(count, _rayHits.Length);
+            for (int i = 0; i < n; i++)
+            {
+                if (IsTerrainCollider(_rayHits[i].collider))
+                    return false;
+            }
+            return true;
+        }
+
         private static float CastTerrainRay(Vector2 origin, Vector2 dir, float maxDist, int mask)
         {
-            RaycastHit2D hit = Physics2D.Raycast(origin, dir, maxDist, mask);
-            if (hit.collider != null) return hit.distance;
-            return maxDist;
+            int count = Physics2D.RaycastNonAlloc(origin, dir, _rayHits, maxDist, mask);
+            int n = Mathf.Min(count, _rayHits.Length);
+            float bestDist = maxDist;
+            for (int i = 0; i < n; i++)
+            {
+                RaycastHit2D hit = _rayHits[i];
+                if (IsTerrainCollider(hit.collider) && hit.distance < bestDist)
+                    bestDist = hit.distance;
+            }
+            return bestDist;
         }
 
         private static float Clamp(float v, float min, float max)

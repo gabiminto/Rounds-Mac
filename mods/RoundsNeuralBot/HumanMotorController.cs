@@ -58,6 +58,10 @@ namespace RoundsNeuralBot
         private bool _prevBlock;
         private float _jumpHoldTimer;
 
+        // Combat transition tracking for initial aim snap & clean round boundaries
+        private bool _wasCombatActive;
+        private bool _needInitialAimSnap = true;
+
         // Telemetry for F8 overlay
         public float LastValuePred { get; private set; }
         public int EffectiveReactionMs { get; private set; } = 200;
@@ -82,6 +86,8 @@ namespace RoundsNeuralBot
             _prevBlock = false;
             _jumpHoldTimer = 0f;
             _hasRemoteTarget = false;
+            _wasCombatActive = false;
+            _needInitialAimSnap = true;
             _roundReactionJitterTicks = _rng.Next(-1, 2); // +/- 16.7ms natural human variance per round
         }
 
@@ -136,8 +142,35 @@ namespace RoundsNeuralBot
 
             if (!combatActive)
             {
+                _wasCombatActive = false;
+                _needInitialAimSnap = true;
                 ClearInput(input);
                 return;
+            }
+
+            // Snap initial aim toward opponent when combat becomes active to prevent backward initial shots
+            // or stale inter-point aim lock, and force an immediate fresh observation + neural decision.
+            if (!_wasCombatActive || _needInitialAimSnap)
+            {
+                Vector2 delta = opp.transform.position - bot.transform.position;
+                if (delta.sqrMagnitude > 1e-6f)
+                {
+                    float simBearing = Mathf.Atan2(-delta.y, delta.x);
+                    _baseAimAngle = simBearing;
+                    _targetAimAngle = simBearing;
+                }
+                _ouJitter = 0f;
+                _hasPrevObs = false;
+                _jumpHoldTimer = 0f;
+                _wantShoot = false;
+                _wantBlock = false;
+                _hasRemoteTarget = false;
+                _decisionAccum = DECISION_INTERVAL;
+                _extractor.Reset();
+                _extractor.CaptureTick(bot, opp, _roundElapsed);
+                _obsAccum = 0f;
+                _wasCombatActive = true;
+                _needInitialAimSnap = false;
             }
 
             // 1. Capture 60 Hz observation + dynamic objects into reaction-delay ring buffer
@@ -205,10 +238,11 @@ namespace RoundsNeuralBot
                 }
             }
 
-            // 3. Smooth human aim slew (10.5 rad/s) + OU micro-jitter
+            // 3. Smooth human aim slew (proportional diff * 0.28 at 60 Hz, clamped to 10.5 rad/s) + OU micro-jitter
             float maxSlew = MAX_AIM_SLEW_RAD_PER_SEC * dt;
             float diff = WrapAngle(_targetAimAngle - _baseAimAngle);
-            float slew = Mathf.Clamp(diff, -maxSlew, maxSlew);
+            float propFactor = 1f - Mathf.Pow(1f - 0.28f, dt / SIM_DT);
+            float slew = Mathf.Clamp(diff * propFactor, -maxSlew, maxSlew);
             _baseAimAngle = WrapAngle(_baseAimAngle + slew);
 
             float turnFrac = Mathf.Clamp01(Mathf.Abs(slew) / Mathf.Max(maxSlew, 1e-5f));
