@@ -806,13 +806,36 @@ function Read-SettingsFromUI {
 }
 
 function Install-NeuralBotAssets([string]$gameDir) {
-    $botCfgDir = Join-Path $gameDir "BepInEx\config\RoundsNeuralBot"
+    $cfgRoot = Join-Path $gameDir "BepInEx\config"
+    $botCfgDir = Join-Path $cfgRoot "RoundsNeuralBot"
     New-Item -ItemType Directory -Path $botCfgDir -Force | Out-Null
     if (Test-Path -LiteralPath $NeuralBestJson) {
         Copy-Item -LiteralPath $NeuralBestJson -Destination (Join-Path $botCfgDir "best.json") -Force
     }
     if (Test-Path -LiteralPath $NeuralSynJson) {
         Copy-Item -LiteralPath $NeuralSynJson -Destination (Join-Path $botCfgDir "card-synergies.json") -Force
+    }
+    $neuralCfg = Join-Path $cfgRoot "com.rounds.neuralbot.cfg"
+    if (Test-Path -LiteralPath $neuralCfg) {
+        $raw = Get-Content -LiteralPath $neuralCfg -Raw -Encoding UTF8
+        if ($raw -match "(?m)^AutoUpdateOnStartup\s*=") {
+            $raw = [System.Text.RegularExpressions.Regex]::Replace($raw, "(?m)^AutoUpdateOnStartup\s*=.*$", "AutoUpdateOnStartup = false")
+        } else {
+            $raw += "`r`nAutoUpdateOnStartup = false`r`n"
+        }
+        Set-Content -LiteralPath $neuralCfg -Value $raw -Encoding UTF8
+    } else {
+        $defaultNeuralCfg = @"
+[Bot]
+Enabled = true
+Difficulty = Competitive
+DraftMode = SmartSynergy
+
+[Sync]
+UpdateBaseUrl = http://100.107.122.66:8765
+AutoUpdateOnStartup = false
+"@
+        Set-Content -LiteralPath $neuralCfg -Value $defaultNeuralCfg -Encoding UTF8
     }
 }
 
