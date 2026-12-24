@@ -10,6 +10,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RoundsNeuralBot", "RoundsNe
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RoundsTraceRecorder", "RoundsTraceRecorder\RoundsTraceRecorder.csproj", "{A1D9A811-4E53-4271-9E2D-123456789004}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RoundsScriptedBot", "RoundsScriptedBot\RoundsScriptedBot.csproj", "{A1D9A811-4E53-4271-9E2D-123456789005}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -32,5 +34,9 @@ Global
 		{A1D9A811-4E53-4271-9E2D-123456789004}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{A1D9A811-4E53-4271-9E2D-123456789004}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{A1D9A811-4E53-4271-9E2D-123456789004}.Release|Any CPU.Build.0 = Release|Any CPU
+		{A1D9A811-4E53-4271-9E2D-123456789005}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{A1D9A811-4E53-4271-9E2D-123456789005}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{A1D9A811-4E53-4271-9E2D-123456789005}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{A1D9A811-4E53-4271-9E2D-123456789005}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 EndGlobal

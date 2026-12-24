@@ -173,6 +173,7 @@ final class PatcherEngine {
         info.hasUnlimitedContinue = fm.fileExists(atPath: pluginsDir.appendingPathComponent("RoundsUnlimitedContinue.dll").path)
         info.hasMacFixes = fm.fileExists(atPath: pluginsDir.appendingPathComponent("RoundsMacFixes.dll").path)
         info.hasNeuralBot = fm.fileExists(atPath: pluginsDir.appendingPathComponent("RoundsNeuralBot.dll").path)
+        info.hasScriptedBot = fm.fileExists(atPath: pluginsDir.appendingPathComponent("RoundsScriptedBot.dll").path)
         info.hasTraceRecorder = fm.fileExists(atPath: pluginsDir.appendingPathComponent("RoundsTraceRecorder.dll").path)
 
         if let doorstopVer = try? String(contentsOf: gameDir.appendingPathComponent(".doorstop_version"), encoding: .utf8) {
@@ -235,6 +236,7 @@ final class PatcherEngine {
             try replaceFile(from: continueDll, to: pluginsDir.appendingPathComponent("RoundsUnlimitedContinue.dll"))
             try replaceFile(from: macFixesDll, to: pluginsDir.appendingPathComponent("RoundsMacFixes.dll"))
             try syncOptionalNeuralBot(pluginsDir: pluginsDir)
+            try syncOptionalScriptedBot(pluginsDir: pluginsDir)
             try syncOptionalTraceRecorder(pluginsDir: pluginsDir)
 
             // 3. Patch run_bepinex.sh for ROUNDS.app, Metal Display Link fix, and chosen arch
@@ -310,6 +312,7 @@ final class PatcherEngine {
                 let pluginsDir = gameDir.appendingPathComponent("BepInEx/plugins")
                 try fm.createDirectory(at: pluginsDir, withIntermediateDirectories: true)
                 try syncOptionalNeuralBot(pluginsDir: pluginsDir)
+                try syncOptionalScriptedBot(pluginsDir: pluginsDir)
                 try syncOptionalTraceRecorder(pluginsDir: pluginsDir)
                 try writeConfigFiles(gameDir: gameDir)
             }
@@ -321,6 +324,30 @@ final class PatcherEngine {
             setBanner("Saved settings to BepInEx/config and run_bepinex.sh.", isError: false)
         } catch {
             setBanner("Failed saving config: \(error.localizedDescription)", isError: true)
+        }
+    }
+
+    func setNeuralBotEnabled(_ enabled: Bool) {
+        let disabledConflicting = enabled && settings.installScriptedBot
+        settings.installNeuralBot = enabled
+        if enabled {
+            settings.installScriptedBot = false
+        }
+        applySettingsNow()
+        if disabledConflicting {
+            setBanner("Enabled RoundsNeuralBot and disabled conflicting RoundsScriptedBot.", isError: false)
+        }
+    }
+
+    func setScriptedBotEnabled(_ enabled: Bool) {
+        let disabledConflicting = enabled && settings.installNeuralBot
+        settings.installScriptedBot = enabled
+        if enabled {
+            settings.installNeuralBot = false
+        }
+        applySettingsNow()
+        if disabledConflicting {
+            setBanner("Enabled RoundsScriptedBot and disabled conflicting RoundsNeuralBot.", isError: false)
         }
     }
 
@@ -617,7 +644,10 @@ final class PatcherEngine {
                     desc = "Metal lightmap fix, bullet material-leak fix, slow-mo particle fix, FPS cap, MapManager race fix, and Metal shader fallback."
                 } else if baseName == "RoundsNeuralBot" {
                     displayName = "ROUNDS Neural Bot (1v1)"
-                    desc = "Optional Local 1v1 AI bot powered by trained PPO v2 neural weights (press F8 in-game to configure or update weights). Auto-disabled online."
+                    desc = "Optional Local 1v1 AI bot powered by trained PPO v2 neural weights (press F8 in-game to configure or update weights). Conflicts with RoundsScriptedBot. Auto-disabled online."
+                } else if baseName == "RoundsScriptedBot" {
+                    displayName = "ROUNDS Scripted Bot (1v1)"
+                    desc = "Optional Local 1v1 human-like, card-aware scripted bot with 4 cheat-free difficulty tiers and 5 FSM archetypes (press F8 in-game to configure). Conflicts with RoundsNeuralBot. Auto-disabled online."
                 } else if baseName == "RoundsTraceRecorder" {
                     displayName = "ROUNDS Trace Recorder"
                     desc = "Optional zero-overhead 60 Hz Golden Trace recorder (press F9 in-game to toggle; saves JSONL traces asynchronously at round end)."
@@ -938,11 +968,16 @@ final class PatcherEngine {
         }
         let neuralPath = gameDir.appendingPathComponent("BepInEx/plugins/RoundsNeuralBot.dll").path
         settings.installNeuralBot = fm.fileExists(atPath: neuralPath)
+        let scriptedPath = gameDir.appendingPathComponent("BepInEx/plugins/RoundsScriptedBot.dll").path
+        settings.installScriptedBot = fm.fileExists(atPath: scriptedPath)
         let tracePath = gameDir.appendingPathComponent("BepInEx/plugins/RoundsTraceRecorder.dll").path
         settings.installTraceRecorder = fm.fileExists(atPath: tracePath)
     }
 
     private func syncOptionalNeuralBot(pluginsDir: URL) throws {
+        if settings.installNeuralBot && settings.installScriptedBot {
+            settings.installScriptedBot = false
+        }
         let dest = pluginsDir.appendingPathComponent("RoundsNeuralBot.dll")
         let disabledDest = pluginsDir.appendingPathComponent("RoundsNeuralBot.dll.disabled")
         if settings.installNeuralBot {
@@ -956,6 +991,27 @@ final class PatcherEngine {
                 if let modelSrc = payloadFile(bundledName: "best.json", devRelativePath: "mods/RoundsNeuralBot/Payloads/best.json") {
                     try replaceFile(from: modelSrc, to: botCfgDir.appendingPathComponent("best.json"))
                 }
+                if let synSrc = payloadFile(bundledName: "card-synergies.json", devRelativePath: "mods/RoundsNeuralBot/Payloads/card-synergies.json") {
+                    try replaceFile(from: synSrc, to: botCfgDir.appendingPathComponent("card-synergies.json"))
+                }
+            }
+        } else {
+            if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
+            if fm.fileExists(atPath: disabledDest.path) { try fm.removeItem(at: disabledDest) }
+        }
+    }
+
+    private func syncOptionalScriptedBot(pluginsDir: URL) throws {
+        let dest = pluginsDir.appendingPathComponent("RoundsScriptedBot.dll")
+        let disabledDest = pluginsDir.appendingPathComponent("RoundsScriptedBot.dll.disabled")
+        if settings.installScriptedBot {
+            if let src = payloadFile(bundledName: "RoundsScriptedBot.dll", devRelativePath: "dist/plugins/RoundsScriptedBot.dll") {
+                try replaceFile(from: src, to: dest)
+                if fm.fileExists(atPath: disabledDest.path) {
+                    try? fm.removeItem(at: disabledDest)
+                }
+                let botCfgDir = pluginsDir.deletingLastPathComponent().appendingPathComponent("config/RoundsScriptedBot")
+                try fm.createDirectory(at: botCfgDir, withIntermediateDirectories: true)
                 if let synSrc = payloadFile(bundledName: "card-synergies.json", devRelativePath: "mods/RoundsNeuralBot/Payloads/card-synergies.json") {
                     try replaceFile(from: synSrc, to: botCfgDir.appendingPathComponent("card-synergies.json"))
                 }

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using BepInEx;
+using BepInEx.Bootstrap;
 using BepInEx.Configuration;
 using BepInEx.Logging;
 using HarmonyLib;
@@ -11,6 +12,7 @@ using UnityEngine;
 namespace RoundsNeuralBot
 {
     [BepInPlugin(PluginGuid, PluginName, PluginVersion)]
+    [BepInIncompatibility("com.rounds.scriptedbot")]
     public sealed class Plugin : BaseUnityPlugin
     {
         public const string PluginGuid = "com.rounds.neuralbot";
@@ -46,6 +48,13 @@ namespace RoundsNeuralBot
 
         private void Awake()
         {
+            if (Chainloader.PluginInfos.ContainsKey("com.rounds.scriptedbot"))
+            {
+                Logger.LogWarning($"{PluginName} disabled because conflicting mod com.rounds.scriptedbot is loaded.");
+                enabled = false;
+                return;
+            }
+
             Instance = this;
             Log = Logger;
 
