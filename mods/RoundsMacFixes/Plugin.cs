@@ -83,8 +83,8 @@ namespace RoundsMacFixes
             RenderScale = Config.Bind(
                 "Display",
                 "RenderScale",
-                1.0f,
-                new ConfigDescription("Dynamic Metal render scale for Retina displays (1.0 = native, recommended to avoid Unity 2022 Metal PostProcessing edge artifacts).", new AcceptableValueRange<float>(0.5f, 1.0f)));
+                0.85f,
+                new ConfigDescription("Dynamic Metal render scale for Retina displays (0.85 = sharp & fast on Apple Silicon, 1.0 = native).", new AcceptableValueRange<float>(0.5f, 1.0f)));
 
             GcTimeSliceMs = Config.Bind(
                 "Display",
@@ -192,13 +192,13 @@ namespace RoundsMacFixes
 
             _harmony = new Harmony(PluginGuid);
             _harmony.PatchAll(typeof(DisplayAndOptionsPatches));
+            _harmony.PatchAll(typeof(AspectRatioAndLetterboxPatches));
             _harmony.PatchAll(typeof(SfRendererPatches));
             _harmony.PatchAll(typeof(ParticleOptimizationPatches));
             _harmony.PatchAll(typeof(ArtHandlerPatches));
             _harmony.PatchAll(typeof(MapManagerPatches));
             _harmony.PatchAll(typeof(UiVersionBadgePatches));
             SceneManager.sceneLoaded += UiVersionBadgePatches.OnSceneLoaded;
-            Camera.onPreCull += ClearLetterboxBars;
             if (EnableModShaderFallback.Value)
             {
                 _harmony.PatchAll(typeof(MetalShaderFallbackPatches));
@@ -308,23 +308,6 @@ namespace RoundsMacFixes
             yield return null;
             Cursor.SetCursor(null, Vector2.zero, CursorMode.Auto);
             _cursorRefreshQueued = false;
-        }
-
-        private static void ClearLetterboxBars(Camera cam)
-        {
-            if (cam == null || cam != Camera.main) return;
-            Rect r = cam.rect;
-            if (r.x > 0.001f || r.y > 0.001f || r.width < 0.999f || r.height < 0.999f)
-            {
-                // Clear the full Metal backbuffer (including letterbox strips) so stale RT memory never bleeds at the top/bottom edges.
-                RenderTexture prev = RenderTexture.active;
-                RenderTexture.active = null;
-                GL.PushMatrix();
-                GL.Viewport(new Rect(0f, 0f, Screen.width, Screen.height));
-                GL.Clear(false, true, Color.black);
-                GL.PopMatrix();
-                RenderTexture.active = prev;
-            }
         }
 
         internal static void ApplyDisplayAndGcSettings()
@@ -440,6 +423,126 @@ namespace RoundsMacFixes
             usedField?.SetValue(__instance, deduped);
             __result = deduped;
             return false;
+        }
+    }
+
+    internal static class AspectRatioAndLetterboxPatches
+    {
+        private const float TargetAspect = 16f / 9f;
+        private static readonly FieldInfo ForceCameraField = AccessTools.Field(typeof(ForceCameraAspectRatio), "m_camera");
+        private static readonly FieldInfo ZoomCamerasField = AccessTools.Field(typeof(CameraZoomHandler), "cameras");
+
+        private static GameObject _overlayRoot;
+        private static RectTransform _topBar;
+        private static RectTransform _bottomBar;
+        private static float _lastBarFraction = -1f;
+
+        [HarmonyPatch(typeof(ForceCameraAspectRatio), "UpdateRect")]
+        [HarmonyPrefix]
+        private static bool UpdateRectPrefix(ForceCameraAspectRatio __instance, float currentAspect, float targetAspect)
+        {
+            // Keep cameras fullscreen so Unity 2022 Built-in PostProcessLayer never logs
+            // "expects to be used on a fullscreen Camera" (120x/sec) or corrupts top/bottom edges on Metal.
+            if (ForceCameraField?.GetValue(__instance) is Camera cam && cam != null)
+            {
+                cam.rect = new Rect(0f, 0f, 1f, 1f);
+            }
+
+            float target = targetAspect > 0.1f ? targetAspect : TargetAspect;
+            UpdateLetterboxOverlay(currentAspect, target);
+            return false;
+        }
+
+        [HarmonyPatch(typeof(CameraZoomHandler), "Update")]
+        [HarmonyPrefix]
+        private static bool CameraZoomUpdatePrefix(CameraZoomHandler __instance)
+        {
+            float targetSize = 20f;
+            if (MapManager.instance != null && MapManager.instance.currentMap != null && MapManager.instance.currentMap.Map != null)
+            {
+                targetSize = MapManager.instance.currentMap.Map.size;
+            }
+
+            float currentAspect = (float)Screen.width / Mathf.Max(1f, (float)Screen.height);
+            if (currentAspect < TargetAspect - 0.001f)
+            {
+                // Preserve exact 16:9 horizontal FOV on taller displays (e.g. 16:10 MacBooks).
+                targetSize *= TargetAspect / currentAspect;
+            }
+
+            if (ZoomCamerasField?.GetValue(__instance) is Camera[] cameras && cameras != null)
+            {
+                float t = Time.unscaledDeltaTime * 5f;
+                for (int i = 0; i < cameras.Length; i++)
+                {
+                    if (cameras[i] != null)
+                    {
+                        cameras[i].orthographicSize = Mathf.Lerp(cameras[i].orthographicSize, targetSize, t);
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        private static void UpdateLetterboxOverlay(float currentAspect, float targetAspect)
+        {
+            float barFraction = currentAspect < targetAspect - 0.001f
+                ? Mathf.Clamp((1f - (currentAspect / targetAspect)) * 0.5f, 0f, 0.25f)
+                : 0f;
+
+            if (Mathf.Abs(barFraction - _lastBarFraction) < 0.0002f && (_overlayRoot != null || barFraction <= 0f))
+            {
+                return;
+            }
+            _lastBarFraction = barFraction;
+
+            if (barFraction <= 0.0005f)
+            {
+                if (_overlayRoot != null)
+                {
+                    _overlayRoot.SetActive(false);
+                }
+                return;
+            }
+
+            EnsureOverlay();
+            _overlayRoot.SetActive(true);
+            _bottomBar.anchorMin = new Vector2(0f, 0f);
+            _bottomBar.anchorMax = new Vector2(1f, barFraction);
+            _bottomBar.offsetMin = Vector2.zero;
+            _bottomBar.offsetMax = Vector2.zero;
+
+            _topBar.anchorMin = new Vector2(0f, 1f - barFraction);
+            _topBar.anchorMax = new Vector2(1f, 1f);
+            _topBar.offsetMin = Vector2.zero;
+            _topBar.offsetMax = Vector2.zero;
+        }
+
+        private static void EnsureOverlay()
+        {
+            if (_overlayRoot != null) return;
+
+            _overlayRoot = new GameObject("RoundsMacFixes_Letterbox");
+            _overlayRoot.hideFlags = HideFlags.HideAndDontSave;
+            UnityEngine.Object.DontDestroyOnLoad(_overlayRoot);
+
+            Canvas canvas = _overlayRoot.AddComponent<Canvas>();
+            canvas.renderMode = RenderMode.ScreenSpaceOverlay;
+            canvas.sortingOrder = 32000;
+
+            _topBar = CreateBar(_overlayRoot.transform, "TopBar");
+            _bottomBar = CreateBar(_overlayRoot.transform, "BottomBar");
+        }
+
+        private static RectTransform CreateBar(Transform parent, string name)
+        {
+            GameObject go = new GameObject(name);
+            go.transform.SetParent(parent, false);
+            Image img = go.AddComponent<Image>();
+            img.color = Color.black;
+            img.raycastTarget = false;
+            return img.rectTransform;
         }
     }
 

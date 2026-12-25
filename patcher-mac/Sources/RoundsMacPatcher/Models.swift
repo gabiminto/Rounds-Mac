@@ -122,7 +122,7 @@ struct PatchSettings: Codable, Equatable {
     var forceRosettaX64: Bool = false
     var targetFPS: Int = 60
     var vSyncMode: Int = 0
-    var renderScale: Double = 1.0
+    var renderScale: Double = 0.85
     var gcTimeSliceMs: Double = 2.0
     var fixMacCursorReset: Bool = true
     var fixMetalLightmapFormat: Bool = true
@@ -165,8 +165,7 @@ struct PatchSettings: Codable, Equatable {
         forceRosettaX64 = try c.decodeIfPresent(Bool.self, forKey: .forceRosettaX64) ?? false
         targetFPS = try c.decodeIfPresent(Int.self, forKey: .targetFPS) ?? 60
         vSyncMode = try c.decodeIfPresent(Int.self, forKey: .vSyncMode) ?? 0
-        // Force 1.0 default to prevent Unity 2022 Metal PostProcessing top-edge glitch on Retina displays
-        renderScale = 1.0
+        renderScale = try c.decodeIfPresent(Double.self, forKey: .renderScale) ?? 0.85
         gcTimeSliceMs = try c.decodeIfPresent(Double.self, forKey: .gcTimeSliceMs) ?? 2.0
         fixMacCursorReset = try c.decodeIfPresent(Bool.self, forKey: .fixMacCursorReset) ?? true
         fixMetalLightmapFormat = try c.decodeIfPresent(Bool.self, forKey: .fixMetalLightmapFormat) ?? true
