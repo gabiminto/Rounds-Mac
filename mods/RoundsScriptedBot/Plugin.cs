@@ -42,8 +42,10 @@ namespace RoundsScriptedBot
         private GUIStyle _labelStyle;
         private GUIStyle _mutedStyle;
         private GUIStyle _badgeStyle;
+        private GUIStyle _pillStyle;
         private Texture2D _bgTex;
         private Texture2D _badgeTex;
+        private Texture2D _pillTex;
 
         private void Awake()
         {
@@ -98,7 +100,7 @@ namespace RoundsScriptedBot
             _harmony = new Harmony(PluginGuid);
             _harmony.PatchAll(typeof(ScriptedBotPatches));
 
-            Log.LogInfo($"{PluginName} v{PluginVersion} loaded. Press F8 in-game to open Scripted Bot menu.");
+            Log.LogInfo($"{PluginName} v{PluginVersion} loaded. Press ~ or F8 (or click the bottom-left pill) to open Scripted Bot menu.");
         }
 
         private void OnDestroy()
@@ -138,7 +140,7 @@ namespace RoundsScriptedBot
 
         private void Update()
         {
-            if (Input.GetKeyDown(KeyCode.F8))
+            if (Input.GetKeyDown(KeyCode.F8) || Input.GetKeyDown(KeyCode.BackQuote))
             {
                 _menuVisible = !_menuVisible;
             }
@@ -234,6 +236,22 @@ namespace RoundsScriptedBot
             {
                 _bgTex = MakeSolidTex(new Color(0.08f, 0.09f, 0.11f, 0.94f));
                 _badgeTex = MakeSolidTex(new Color(0.14f, 0.16f, 0.20f, 0.96f));
+                _pillTex = MakeSolidTex(new Color(0.10f, 0.11f, 0.14f, 0.86f));
+            }
+            if (_pillStyle == null)
+            {
+                _pillStyle = new GUIStyle(GUI.skin.button)
+                {
+                    fontSize = 12,
+                    fontStyle = FontStyle.Bold,
+                    alignment = TextAnchor.MiddleLeft,
+                    padding = new RectOffset(10, 10, 4, 4)
+                };
+                _pillStyle.normal.background = _pillTex;
+                _pillStyle.hover.background = _badgeTex;
+                _pillStyle.active.background = _badgeTex;
+                _pillStyle.normal.textColor = new Color(0.95f, 0.74f, 0.36f);
+                _pillStyle.hover.textColor = new Color(1.0f, 0.86f, 0.52f);
             }
             if (_boxStyle == null)
             {
@@ -286,11 +304,34 @@ namespace RoundsScriptedBot
             return tex;
         }
 
+        private static bool IsActiveCombat()
+        {
+            if (!IsLocalOneVsOne()) return false;
+            if (GameManager.instance == null || !GameManager.instance.isPlaying) return false;
+            if (GameManager.lockInput) return false;
+            if (CardChoice.instance != null && CardChoice.instance.IsPicking) return false;
+            return true;
+        }
+
         private void OnGUI()
         {
-            if (!_menuVisible) return;
             EnsureStyles();
-            _windowRect = GUI.Window(948272, _windowRect, DrawMenuWindow, "ROUNDS Scripted Bot (1v1)  [F8]");
+
+            // Show an unobtrusive clickable selector pill whenever not in active combat so users can pick tier/archetype without hunting for Fn+F8.
+            if (!_menuVisible && !IsActiveCombat())
+            {
+                string stateLabel = BotEnabled.Value
+                    ? $"Bot: {DifficultyConfig.Value} · {ArchetypeConfig.Value}   [Click / ~]"
+                    : "Bot: OFF   [Click / ~]";
+                Rect pillRect = new Rect(14f, Screen.height - 38f, 290f, 26f);
+                if (GUI.Button(pillRect, stateLabel, _pillStyle))
+                {
+                    _menuVisible = true;
+                }
+            }
+
+            if (!_menuVisible) return;
+            _windowRect = GUI.Window(948272, _windowRect, DrawMenuWindow, "ROUNDS Scripted Bot (1v1)  [~ / F8]");
         }
 
         private void DrawMenuWindow(int id)

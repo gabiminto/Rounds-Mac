@@ -98,8 +98,8 @@ namespace RoundsTraceRecorder
             AutoRecord = Config.Bind(
                 "Recording",
                 "AutoRecord",
-                false,
-                "Automatically start 60 Hz Golden Trace recording when ROUNDS launches (otherwise press F9 to toggle).");
+                true,
+                "Automatically start 60 Hz Golden Trace recording when ROUNDS launches (press F9 to toggle).");
 
             MaxDiskUsageMB = Config.Bind(
                 "Recording",

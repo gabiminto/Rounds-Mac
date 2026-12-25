@@ -59,10 +59,10 @@ namespace RoundsScriptedBot
                     {
                         ReactionMinTicks60 = 20, // ~333-400ms
                         ReactionMaxTicks60 = 24,
-                        AimSlewRadS = 5.0f,
-                        AimJitterSigma = 0.025f,
-                        LeadScale = 0.58f,
-                        LeadNoiseRad = 0.14f,
+                        AimSlewRadS = 5.5f,
+                        AimJitterSigma = 0.022f,
+                        LeadScale = 0.62f,
+                        LeadNoiseRad = 0.11f,
                         ReversalLagSecs = 0.22f,
                         ThreatK = 2,
                         BlockWhiffProb = 0.40f,
@@ -81,10 +81,10 @@ namespace RoundsScriptedBot
                     {
                         ReactionMinTicks60 = 15, // ~250-300ms
                         ReactionMaxTicks60 = 18,
-                        AimSlewRadS = 7.0f,
-                        AimJitterSigma = 0.015f,
-                        LeadScale = 0.72f,
-                        LeadNoiseRad = 0.085f,
+                        AimSlewRadS = 7.5f,
+                        AimJitterSigma = 0.013f,
+                        LeadScale = 0.76f,
+                        LeadNoiseRad = 0.060f,
                         ReversalLagSecs = 0.15f,
                         ThreatK = 3,
                         BlockWhiffProb = 0.25f,
@@ -104,9 +104,9 @@ namespace RoundsScriptedBot
                         ReactionMinTicks60 = 10, // ~167-200ms; capped at 10.5 rad/s (zero cheats)
                         ReactionMaxTicks60 = 12,
                         AimSlewRadS = 10.5f,
-                        AimJitterSigma = 0.004f,
-                        LeadScale = 0.91f,
-                        LeadNoiseRad = 0.022f,
+                        AimJitterSigma = 0.0035f,
+                        LeadScale = 0.94f,
+                        LeadNoiseRad = 0.012f,
                         ReversalLagSecs = 0.05f,
                         ThreatK = 5,
                         BlockWhiffProb = 0.05f,
@@ -126,10 +126,10 @@ namespace RoundsScriptedBot
                     {
                         ReactionMinTicks60 = 11, // ~183-233ms
                         ReactionMaxTicks60 = 14,
-                        AimSlewRadS = 9.0f,
-                        AimJitterSigma = 0.008f,
-                        LeadScale = 0.83f,
-                        LeadNoiseRad = 0.045f,
+                        AimSlewRadS = 9.5f,
+                        AimJitterSigma = 0.006f,
+                        LeadScale = 0.86f,
+                        LeadNoiseRad = 0.025f,
                         ReversalLagSecs = 0.09f,
                         ThreatK = 4,
                         BlockWhiffProb = 0.12f,
@@ -289,6 +289,13 @@ namespace RoundsScriptedBot
         private bool _prevShoot;
         private bool _prevBlock;
         private float _jumpHoldTimer;
+        private float _jumpCooldown;
+
+        // Wall-stuck detection & recovery
+        private Vector2 _stuckAnchorPos;
+        private float _stuckTimer;
+        private float _unstickTimer;
+        private float _unstickDir;
 
         // Combat transition state
         private bool _wasCombatActive;
@@ -339,6 +346,10 @@ namespace RoundsScriptedBot
             _prevShoot = false;
             _prevBlock = false;
             _jumpHoldTimer = 0f;
+            _jumpCooldown = 0f;
+            _stuckTimer = 0f;
+            _unstickTimer = 0f;
+            _unstickDir = 1f;
             _hasRemoteTarget = false;
             _wasCombatActive = false;
             _needInitialAimSnap = true;
@@ -420,6 +431,8 @@ namespace RoundsScriptedBot
             _baitHoldTimer = Mathf.Max(0f, _baitHoldTimer - dt);
             _fsmTimer = Mathf.Max(0f, _fsmTimer - dt);
             _strafeSwitchTimer = Mathf.Max(0f, _strafeSwitchTimer - dt);
+            _jumpCooldown = Mathf.Max(0f, _jumpCooldown - dt);
+            _unstickTimer = Mathf.Max(0f, _unstickTimer - dt);
 
             // 3. 15 Hz scripted decision using ONLY reaction-delayed snapshot
             _decisionAccum += dt;
@@ -469,11 +482,13 @@ namespace RoundsScriptedBot
             input.aimDirection = unityAim;
             input.lastAimDirection = unityAim;
 
-            bool jumpNow = _wantJump || _jumpHoldTimer > 0f;
+            bool jumpPulse = _wantJump && !_prevJump;
+            bool jumpNow = jumpPulse || _jumpHoldTimer > 0f;
             if (_jumpHoldTimer > 0f) _jumpHoldTimer = Mathf.Max(0f, _jumpHoldTimer - dt);
-            input.jumpWasPressed = _wantJump && !_prevJump;
+            input.jumpWasPressed = jumpPulse;
             input.jumpIsPressed = jumpNow;
-            _prevJump = _wantJump;
+            _prevJump = jumpNow;
+            _wantJump = false;
 
             bool canAct = !input.silencedInput;
             bool shootNow = canAct && _wantShoot;
@@ -581,13 +596,51 @@ namespace RoundsScriptedBot
                 }
             }
 
-            // Aerial bias & wall/crate/pit navigation
-            if (arch.AerialBias > 0.6f && s.SelfGrounded && _rng.NextDouble() < 0.22 * arch.AerialBias)
+            // Aerial bias & wall/crate/pit navigation (restrained so bot doesn't jump-spam 80% of frames)
+            if (arch.AerialBias > 0.65f && s.SelfGrounded && _rng.NextDouble() < 0.12 * arch.AerialBias)
                 wantJump = true;
-            if (!s.HasLineOfSight && s.SelfJumpsLeft > 0 && _rng.NextDouble() < 0.24)
+            if (!s.HasLineOfSight && s.SelfGrounded && _rng.NextDouble() < 0.14)
                 wantJump = true;
-            if ((moveX < -0.2f && s.DistLeftWall < 2.4f) || (moveX > 0.2f && s.DistRightWall < 2.4f))
+            if (s.SelfGrounded && ((moveX < -0.2f && s.DistLeftWall < 2.0f) || (moveX > 0.2f && s.DistRightWall < 2.0f)))
                 wantJump = true;
+
+            // Wall-stuck detection & purposeful climb/reverse recovery
+            if (_unstickTimer > 0f)
+            {
+                moveX = _unstickDir;
+                if (s.SelfGrounded || (s.SelfJumpsLeft > 0 && _jumpCooldown <= 0f))
+                    wantJump = true;
+            }
+            else if (Mathf.Abs(moveX) > 0.3f)
+            {
+                if (Vector2.Distance(s.SelfPosSim, _stuckAnchorPos) < 0.65f)
+                {
+                    _stuckTimer += stepDt;
+                    if (_stuckTimer >= 0.45f)
+                    {
+                        _stuckTimer = 0f;
+                        _unstickTimer = 0.55f;
+                        // Jump over / push away from the blocking wall
+                        bool blockedLeft = s.DistLeftWall < 2.2f;
+                        bool blockedRight = s.DistRightWall < 2.2f;
+                        if (blockedLeft && !blockedRight) _unstickDir = 1f;
+                        else if (blockedRight && !blockedLeft) _unstickDir = -1f;
+                        else _unstickDir = -Mathf.Sign(moveX);
+                        wantJump = true;
+                        moveX = _unstickDir;
+                    }
+                }
+                else
+                {
+                    _stuckAnchorPos = s.SelfPosSim;
+                    _stuckTimer = 0f;
+                }
+            }
+            else
+            {
+                _stuckAnchorPos = s.SelfPosSim;
+                _stuckTimer = 0f;
+            }
 
             // Dynamic block hop-over if blocking horizontal path
             for (int i = 0; i < s.DynBlockCount; i++)
@@ -628,10 +681,12 @@ namespace RoundsScriptedBot
             if (moveX > 0.2f && s.PitDropRight > 16f && s.SelfGrounded)
                 wantJump = true;
 
-            // 5. Aiming: noisy 1-step linear lead + optional cooldown-gated noisy bank shot
+            // 5. Aiming: calibrated linear lead + ballistic gravity drop + optional noisy bank shot
             float bulletSpd = Mathf.Max(14f, s.SelfBulletSpeed);
-            float flightTime = Mathf.Clamp(dist / bulletSpd, 0.03f, 0.85f);
+            float flightTime = Mathf.Clamp(dist / bulletSpd, 0.02f, 0.70f);
             Vector2 leadPos = s.OppPosSim + _trackedOppVel * (flightTime * prof.LeadScale);
+            // Compensate for projectile gravity (Y-down sim coords: aim slightly higher = negative Y)
+            leadPos.y -= 0.5f * s.SelfBulletGravity * flightTime * flightTime * 0.75f;
             Vector2 toLead = leadPos - s.SelfPosSim;
             float directAngle = Mathf.Atan2(toLead.y, toLead.x) + SampleStandardNormal() * prof.LeadNoiseRad;
 
@@ -675,7 +730,8 @@ namespace RoundsScriptedBot
                 if (!wantBlock)
                 {
                     float offBias = arch.OffensiveBlockBias + mods.OffensiveBlockBonus;
-                    if (s.SelfBuild.HasHealingField && s.SelfHpFrac < 0.72f)
+                    // Only pop Healing Field proactively when safe (don't waste block right before taking a lethal shot)
+                    if (s.SelfBuild.HasHealingField && s.SelfHpFrac < 0.55f && s.EnemyBulletCount == 0 && (dist > 14f || s.OppReloading))
                     {
                         wantBlock = true;
                         _blockIntentCd = prof.BlockIntentCooldown;
@@ -717,7 +773,7 @@ namespace RoundsScriptedBot
                 }
                 else if (s.HasLineOfSight || s.SelfBuild.HasDrill || hasBankShot || mods.MagDumpBonus > 0.55f)
                 {
-                    float maxErr = s.SelfBuild.HasBuckshot ? 0.45f : (hasBankShot ? 0.24f : 0.30f);
+                    float maxErr = s.SelfBuild.HasBuckshot ? 0.30f : (hasBankShot ? 0.18f : 0.14f);
                     if (aimErr <= maxErr)
                     {
                         // BaitPunisher occasionally holds 0.22s to bait opponent block before punishing
@@ -770,10 +826,19 @@ namespace RoundsScriptedBot
             }
 
             _moveDirX = Mathf.Clamp(moveX, -1f, 1f);
-            _wantJump = wantJump;
+            bool canJumpNow = _jumpCooldown <= 0f && (s.SelfGrounded || s.SelfJumpsLeft > 0 || s.DistLeftWall < 1.6f || s.DistRightWall < 1.6f);
+            if (wantJump && canJumpNow)
+            {
+                _wantJump = true;
+                _jumpHoldTimer = 0.09f;
+                _jumpCooldown = 0.20f;
+            }
+            else
+            {
+                _wantJump = false;
+            }
             _wantShoot = wantShoot;
             _wantBlock = wantBlock;
-            if (wantJump) _jumpHoldTimer = 0.16f;
         }
 
         private void UpdateFsmState(ScriptedSnapshot s, ArchetypeParams arch, TacticalModifiers mods, float dist)
@@ -859,30 +924,36 @@ namespace RoundsScriptedBot
 
         private bool IsThreatenedByBullets(ScriptedSnapshot s, DifficultyProfile prof)
         {
-            int n = Mathf.Min(s.EnemyBulletCount, prof.ThreatK);
-            float threatRadius = 1.45f + prof.BlockPanicMargin;
+            if (s.EnemyBulletCount <= 0) return false;
+            float threatRadius = 1.55f + prof.BlockPanicMargin;
+            const float horizon = 0.38f;
+            int evaluated = 0;
 
-            for (int i = 0; i < n; i++)
+            // Scan all visible enemy bullets up to ThreatK closing threats using true segment CPA over [0, horizon]
+            for (int i = 0; i < s.EnemyBulletCount; i++)
             {
                 BulletSnapshot b = s.EnemyBullets[i];
                 Vector2 toSelf = s.SelfPosSim - b.PosSim;
                 float dist = toSelf.magnitude;
-                if (dist > 18f) continue;
+                if (dist > 26f) continue;
 
-                float spd = b.VelSim.magnitude;
-                if (spd < 2f) continue;
+                float spdSq = b.VelSim.sqrMagnitude;
+                if (spdSq < 4f) continue;
 
-                // Noisy 1-step linear approach check (no exact continuous CPA)
-                float closing = Vector2.Dot(b.VelSim, toSelf / Mathf.Max(0.1f, dist));
-                if (closing <= 3.0f) continue;
+                float proj = Vector2.Dot(toSelf, b.VelSim);
+                if (proj <= 0f) continue;
 
-                float tti = dist / closing;
-                if (tti > 0.28f) continue;
+                evaluated++;
+                float tCpa = Mathf.Clamp(proj / spdSq, 0f, horizon);
+                Vector2 closest = b.PosSim + b.VelSim * tCpa;
+                float missDist = Vector2.Distance(closest, s.SelfPosSim);
 
-                Vector2 predPos = b.PosSim + b.VelSim * tti;
-                float missDist = Vector2.Distance(predPos, s.SelfPosSim);
-                if (missDist <= threatRadius)
+                // Only block if bullet will reach near us within the reaction+block horizon
+                if (missDist <= threatRadius && tCpa <= horizon)
                     return true;
+
+                if (evaluated >= prof.ThreatK)
+                    break;
             }
             return false;
         }

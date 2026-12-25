@@ -102,7 +102,7 @@ struct PatchSettings: Codable, Equatable {
     var forceRosettaX64: Bool = false
     var targetFPS: Int = 60
     var vSyncMode: Int = 0
-    var renderScale: Double = 0.85
+    var renderScale: Double = 1.0
     var gcTimeSliceMs: Double = 2.0
     var fixMacCursorReset: Bool = true
     var fixMetalLightmapFormat: Bool = true

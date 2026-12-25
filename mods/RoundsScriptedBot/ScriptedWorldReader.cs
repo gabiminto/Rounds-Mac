@@ -78,6 +78,7 @@ namespace RoundsScriptedBot
         public float SelfAbyssalCharge;
         public bool SelfPristine;
         public float SelfBulletSpeed;
+        public float SelfBulletGravity;
         public BuildFlags SelfBuild;
 
         public Vector2 OppPosSim;
@@ -297,7 +298,9 @@ namespace RoundsScriptedBot
             s.SelfEmpowered = s.SelfBuild.HasEmpower && pd.block != null && pd.block.sinceBlock >= 0f && pd.block.sinceBlock < 3.0f;
             s.SelfAbyssalCharge = GetAbyssalCharge(bot, s.SelfBuild);
             s.SelfPristine = s.SelfBuild.HasPristine && s.SelfHpFrac >= 0.90f;
-            s.SelfBulletSpeed = pGun != null ? Mathf.Clamp(22f * Mathf.Max(0.35f, pGun.projectileSpeed), 12f, 95f) : 22f;
+            // Real ROUNDS vanilla bullet speed is ~42 u/s (verified from 60 Hz golden traces), scaled by projectileSpeed.
+            s.SelfBulletSpeed = pGun != null ? Mathf.Clamp(42f * Mathf.Max(0.35f, pGun.projectileSpeed), 14f, 180f) : 42f;
+            s.SelfBulletGravity = pGun != null ? Mathf.Clamp(20f * Mathf.Max(0f, pGun.gravity), 0f, 80f) : 20f;
 
             s.OppPosSim = UnityToSimPos(opp.transform.position);
             s.OppVelSim = UnityToSimVec(GetVelocity(od));
@@ -422,6 +425,7 @@ namespace RoundsScriptedBot
             dst.SelfAbyssalCharge = src.SelfAbyssalCharge;
             dst.SelfPristine = src.SelfPristine;
             dst.SelfBulletSpeed = src.SelfBulletSpeed;
+            dst.SelfBulletGravity = src.SelfBulletGravity;
             dst.SelfBuild = src.SelfBuild;
 
             dst.OppPosSim = src.OppPosSim;
@@ -557,7 +561,8 @@ namespace RoundsScriptedBot
             if (data.playerVel != null && FiPlayerVelVelocity != null)
             {
                 object v = FiPlayerVelVelocity.GetValue(data.playerVel);
-                if (v is Vector2 vec) return vec;
+                // PlayerVelocity.velocity is ~1.40x true world u/s (verified from 60 Hz traces).
+                if (v is Vector2 vec) return vec / 1.40f;
             }
             return Vector2.zero;
         }
@@ -608,7 +613,8 @@ namespace RoundsScriptedBot
             if (mv != null)
             {
                 distTravelled = mv.distanceTravelled;
-                return mv.velocity;
+                // MoveTransform.velocity is ~1.176x (1/0.85) true world u/s (verified from 60 Hz traces).
+                return mv.velocity / 1.176f;
             }
             return Vector2.zero;
         }

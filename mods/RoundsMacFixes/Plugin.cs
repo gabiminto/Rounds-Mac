@@ -83,8 +83,8 @@ namespace RoundsMacFixes
             RenderScale = Config.Bind(
                 "Display",
                 "RenderScale",
-                0.85f,
-                new ConfigDescription("Dynamic Metal render scale for Retina displays (1.0 = full native pixels, 0.75 = crisp & much cooler/faster).", new AcceptableValueRange<float>(0.5f, 1.0f)));
+                1.0f,
+                new ConfigDescription("Dynamic Metal render scale for Retina displays (1.0 = native, recommended to avoid Unity 2022 Metal PostProcessing edge artifacts).", new AcceptableValueRange<float>(0.5f, 1.0f)));
 
             GcTimeSliceMs = Config.Bind(
                 "Display",
@@ -198,6 +198,7 @@ namespace RoundsMacFixes
             _harmony.PatchAll(typeof(MapManagerPatches));
             _harmony.PatchAll(typeof(UiVersionBadgePatches));
             SceneManager.sceneLoaded += UiVersionBadgePatches.OnSceneLoaded;
+            Camera.onPreCull += ClearLetterboxBars;
             if (EnableModShaderFallback.Value)
             {
                 _harmony.PatchAll(typeof(MetalShaderFallbackPatches));
@@ -307,6 +308,23 @@ namespace RoundsMacFixes
             yield return null;
             Cursor.SetCursor(null, Vector2.zero, CursorMode.Auto);
             _cursorRefreshQueued = false;
+        }
+
+        private static void ClearLetterboxBars(Camera cam)
+        {
+            if (cam == null || cam != Camera.main) return;
+            Rect r = cam.rect;
+            if (r.x > 0.001f || r.y > 0.001f || r.width < 0.999f || r.height < 0.999f)
+            {
+                // Clear the full Metal backbuffer (including letterbox strips) so stale RT memory never bleeds at the top/bottom edges.
+                RenderTexture prev = RenderTexture.active;
+                RenderTexture.active = null;
+                GL.PushMatrix();
+                GL.Viewport(new Rect(0f, 0f, Screen.width, Screen.height));
+                GL.Clear(false, true, Color.black);
+                GL.PopMatrix();
+                RenderTexture.active = prev;
+            }
         }
 
         internal static void ApplyDisplayAndGcSettings()
