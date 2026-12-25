@@ -449,7 +449,7 @@ namespace RoundsScriptedBot
             }
         }
 
-        public void Update(Player bot, DraftMode mode, CardSynergyDb synergyDb, float dt)
+        public void Update(Player bot, DraftMode mode, CardSynergyDb synergyDb, float dt, BotStyle style = BotStyle.TacticalDuelist)
         {
             if (Time.timeScale <= 0.001f || dt <= 0.0001f)
                 return;
@@ -494,7 +494,7 @@ namespace RoundsScriptedBot
                 _scanStyle = PickScanStyle(spawned.Count);
 
                 int startIdx = GetSelectedIndex(cc, spawned.Count);
-                _chosenIndex = ChooseCardIndex(spawned, bot, mode, synergyDb, out int runnerUpIdx, out float scoreGap);
+                _chosenIndex = ChooseCardIndex(spawned, bot, mode, synergyDb, style, out int runnerUpIdx, out float scoreGap);
                 BuildHumanHoverPlan(startIdx, spawned.Count, _chosenIndex, runnerUpIdx, scoreGap, _scanStyle);
                 return;
             }
@@ -568,6 +568,7 @@ namespace RoundsScriptedBot
             Player bot,
             DraftMode mode,
             CardSynergyDb synergyDb,
+            BotStyle style,
             out int runnerUpIdx,
             out float scoreGap)
         {
@@ -598,7 +599,8 @@ namespace RoundsScriptedBot
                 if (ci == null) continue;
 
                 float noise = ((float)_rng.NextDouble() - 0.5f) * 0.03f;
-                float score = synergyDb.ScoreCandidate(ci, owned) + noise;
+                float styleBias = ScoreStyleAffinity(ci, style);
+                float score = synergyDb.ScoreCandidate(ci, owned) + styleBias + noise;
                 if (score > bestScore)
                 {
                     secondScore = bestScore;
@@ -618,6 +620,34 @@ namespace RoundsScriptedBot
             scoreGap = secondScore > float.NegativeInfinity ? Math.Max(0f, bestScore - secondScore) : 0.20f;
             LastDraftNote = $"Synergy: {bestName} ({bestScore:0.00})";
             return bestIdx;
+        }
+
+        private static float ScoreStyleAffinity(CardInfo card, BotStyle style)
+        {
+            if (card == null || string.IsNullOrEmpty(card.CardName))
+                return 0f;
+
+            string n = card.CardName;
+            if (style == BotStyle.MobilityStriker)
+            {
+                if (ContainsAny(n, "Thruster", "Mayhem", "Buckshot", "Chase", "Refresh", "Overpower", "Saw", "Scavenger", "Taste"))
+                    return 0.032f;
+                return 0f;
+            }
+
+            if (ContainsAny(n, "Bouncy", "Ricochet", "Target Bounce", "Fastball", "Steady", "Empower", "Shields Up", "Defender", "Wind Up"))
+                return 0.032f;
+            return 0f;
+        }
+
+        private static bool ContainsAny(string text, params string[] needles)
+        {
+            for (int i = 0; i < needles.Length; i++)
+            {
+                if (text.IndexOf(needles[i], StringComparison.OrdinalIgnoreCase) >= 0)
+                    return true;
+            }
+            return false;
         }
     }
 }

@@ -18,24 +18,26 @@ namespace RoundsScriptedBot
     {
         public const string PluginGuid = "com.rounds.scriptedbot";
         public const string PluginName = "ROUNDS Scripted Bot (1v1)";
-        public const string PluginVersion = "1.0.0";
+        public const string PluginVersion = "2.0.0";
 
         internal static ManualLogSource Log;
         internal static Plugin Instance;
 
         internal static ConfigEntry<bool> BotEnabled;
-        internal static ConfigEntry<string> DifficultyConfig;
-        internal static ConfigEntry<string> ArchetypeConfig;
+        internal static ConfigEntry<string> BotStyleConfig;
         internal static ConfigEntry<string> DraftModeConfig;
 
-        internal ScriptedBotBrain Brain { get; private set; }
+        internal BotWorldSensor Sensor { get; private set; }
         internal BotCardDrafter Drafter { get; private set; }
         internal CardSynergyDb ActiveSynergies { get; private set; }
         internal string SynergyStatus { get; private set; } = "not loaded";
 
+        private IBotBrain _duelistBrain;
+        private IBotBrain _strikerBrain;
+
         private Harmony _harmony;
         private bool _menuVisible;
-        private Rect _windowRect = new Rect(24f, 24f, 410f, 360f);
+        private Rect _windowRect = new Rect(24f, 24f, 420f, 330f);
 
         private GUIStyle _boxStyle;
         private GUIStyle _headerStyle;
@@ -66,23 +68,15 @@ namespace RoundsScriptedBot
                 "Bot",
                 "Enabled",
                 true,
-                "Enable the human-like card-aware Scripted Bot as Player 2 in Local 1v1 matches.");
+                "Enable the human-like Scripted Bot as Player 2 in Local 1v1 matches.");
 
-            DifficultyConfig = Config.Bind(
+            BotStyleConfig = Config.Bind(
                 "Bot",
-                "Difficulty",
-                "T2Skilled",
+                "BotStyle",
+                "TacticalDuelist",
                 new ConfigDescription(
-                    "Cheat-free human difficulty tier: T0Novice, T1Casual, T2Skilled, or T3Ace.",
-                    new AcceptableValueList<string>("T0Novice", "T1Casual", "T2Skilled", "T3Ace")));
-
-            ArchetypeConfig = Config.Bind(
-                "Bot",
-                "Archetype",
-                "Auto",
-                new ConfigDescription(
-                    "Behavioral FSM archetype: Auto (rotate per match), Rusher, CoverPeeker, AerialKiter, BaitPunisher, or CautiousReloader.",
-                    new AcceptableValueList<string>("Auto", "Rusher", "CoverPeeker", "AerialKiter", "BaitPunisher", "CautiousReloader")));
+                    "Bot fighting style: TacticalDuelist (corner-fighter, jiggle-peeks, block-baiting, bank shots) or MobilityStriker (vertical flanker, wall-jumps, shield-bounces, reload dives).",
+                    new AcceptableValueList<string>("TacticalDuelist", "MobilityStriker")));
 
             DraftModeConfig = Config.Bind(
                 "Bot",
@@ -92,15 +86,16 @@ namespace RoundsScriptedBot
                     "Card drafting strategy during Local 1v1 pick phase: SmartSynergy or Random.",
                     new AcceptableValueList<string>("SmartSynergy", "Random")));
 
-            Brain = new ScriptedBotBrain();
-            Brain.SelectArchetypeForMatch(GetForcedArchetype());
+            Sensor = new BotWorldSensor();
+            _duelistBrain = new TacticalDuelistBrain();
+            _strikerBrain = new MobilityStrikerBrain();
             Drafter = new BotCardDrafter();
             LoadSynergiesLocal();
 
             _harmony = new Harmony(PluginGuid);
             _harmony.PatchAll(typeof(ScriptedBotPatches));
 
-            Log.LogInfo($"{PluginName} v{PluginVersion} loaded. Press ~ or F8 (or click the bottom-left pill) to open Scripted Bot menu.");
+            Log.LogInfo($"{PluginName} v{PluginVersion} loaded ({GetActiveBrain().DisplayName}). Press ~ or F8 (or click the bottom-left pill) to configure.");
         }
 
         private void OnDestroy()
@@ -115,9 +110,11 @@ namespace RoundsScriptedBot
                 Path.Combine(Paths.ConfigPath, "RoundsScriptedBot", "card-synergies.json"),
                 Path.Combine(Paths.ConfigPath, "RoundsNeuralBot", "card-synergies.json")
             };
+
             foreach (string path in candidates)
             {
-                if (!File.Exists(path)) continue;
+                if (!File.Exists(path))
+                    continue;
                 try
                 {
                     string json = File.ReadAllText(path);
@@ -135,15 +132,14 @@ namespace RoundsScriptedBot
                     SynergyStatus = ex.Message;
                 }
             }
+
             SynergyStatus = "default (no synergies file)";
         }
 
         private void Update()
         {
             if (Input.GetKeyDown(KeyCode.F8) || Input.GetKeyDown(KeyCode.BackQuote))
-            {
                 _menuVisible = !_menuVisible;
-            }
 
             if (!BotEnabled.Value || !IsLocalOneVsOne())
             {
@@ -155,9 +151,39 @@ namespace RoundsScriptedBot
                 return;
 
             if (TryGetLocalBotAndOpponent(out Player bot, out _))
-            {
-                Drafter.Update(bot, GetDraftMode(), ActiveSynergies, Time.deltaTime);
-            }
+                Drafter.Update(bot, GetDraftMode(), ActiveSynergies, Time.deltaTime, GetBotStyle());
+        }
+
+        internal BotStyle GetBotStyle()
+        {
+            return BotStyleHelper.Parse(BotStyleConfig.Value);
+        }
+
+        internal IBotBrain GetActiveBrain()
+        {
+            return GetBotStyle() == BotStyle.MobilityStriker ? _strikerBrain : _duelistBrain;
+        }
+
+        internal DraftMode GetDraftMode()
+        {
+            return string.Equals(DraftModeConfig.Value, "Random", StringComparison.OrdinalIgnoreCase)
+                ? DraftMode.Random
+                : DraftMode.SmartSynergy;
+        }
+
+        internal void ResetRoundState()
+        {
+            Sensor?.ResetRound();
+            _duelistBrain?.ResetRound();
+            _strikerBrain?.ResetRound();
+        }
+
+        internal void ResetMatchState()
+        {
+            Sensor?.ResetMatch();
+            _duelistBrain?.ResetRound();
+            _strikerBrain?.ResetRound();
+            Drafter?.Reset();
         }
 
         internal static bool IsLocalOneVsOne()
@@ -166,10 +192,7 @@ namespace RoundsScriptedBot
                 return false;
 
             PlayerManager pm = PlayerManager.instance;
-            if (pm == null || pm.players == null || pm.players.Count != 2)
-                return false;
-
-            return true;
+            return pm != null && pm.players != null && pm.players.Count == 2;
         }
 
         internal static bool TryGetLocalBotAndOpponent(out Player bot, out Player opp)
@@ -182,7 +205,8 @@ namespace RoundsScriptedBot
 
             Player p0 = pm.players[0];
             Player p1 = pm.players[1];
-            if (p0 == null || p1 == null) return false;
+            if (p0 == null || p1 == null)
+                return false;
 
             if (p1.PlayerID == 1)
             {
@@ -200,37 +224,6 @@ namespace RoundsScriptedBot
                 bot = p1;
             }
             return true;
-        }
-
-        internal BotDifficulty GetDifficulty()
-        {
-            switch (DifficultyConfig.Value)
-            {
-                case "T0Novice": return BotDifficulty.T0Novice;
-                case "T1Casual": return BotDifficulty.T1Casual;
-                case "T3Ace": return BotDifficulty.T3Ace;
-                default: return BotDifficulty.T2Skilled;
-            }
-        }
-
-        internal BotArchetype? GetForcedArchetype()
-        {
-            switch (ArchetypeConfig.Value)
-            {
-                case "Rusher": return BotArchetype.Rusher;
-                case "CoverPeeker": return BotArchetype.CoverPeeker;
-                case "AerialKiter": return BotArchetype.AerialKiter;
-                case "BaitPunisher": return BotArchetype.BaitPunisher;
-                case "CautiousReloader": return BotArchetype.CautiousReloader;
-                default: return null;
-            }
-        }
-
-        internal DraftMode GetDraftMode()
-        {
-            return string.Equals(DraftModeConfig.Value, "Random", StringComparison.OrdinalIgnoreCase)
-                ? DraftMode.Random
-                : DraftMode.SmartSynergy;
         }
 
         private void EnsureStyles()
@@ -320,21 +313,21 @@ namespace RoundsScriptedBot
         {
             EnsureStyles();
 
-            // Show an unobtrusive clickable selector pill whenever not in active combat so users can pick tier/archetype without hunting for Fn+F8.
             if (!_menuVisible && !IsActiveCombat())
             {
+                IBotBrain activeBrain = GetActiveBrain();
                 string stateLabel = BotEnabled.Value
-                    ? $"Bot: {DifficultyConfig.Value} · {ArchetypeConfig.Value}   [Click / ~]"
+                    ? $"Bot: {activeBrain.DisplayName} · {DraftModeConfig.Value}   [Click / ~]"
                     : "Bot: OFF   [Click / ~]";
-                Rect pillRect = new Rect(14f, Screen.height - 38f, 290f, 26f);
+                Rect pillRect = new Rect(14f, Screen.height - 38f, 320f, 26f);
                 if (GUI.Button(pillRect, stateLabel, _pillStyle))
-                {
                     _menuVisible = true;
-                }
             }
 
-            if (!_menuVisible) return;
-            _windowRect = GUI.Window(948272, _windowRect, DrawMenuWindow, "ROUNDS Scripted Bot (1v1)  [~ / F8]");
+            if (!_menuVisible)
+                return;
+
+            _windowRect = GUI.Window(948272, _windowRect, DrawMenuWindow, "ROUNDS Scripted Bot (1v1)  [~ / F8]", _boxStyle);
         }
 
         private void DrawMenuWindow(int id)
@@ -342,7 +335,10 @@ namespace RoundsScriptedBot
             GUILayout.BeginVertical();
 
             bool enabled = BotEnabled.Value;
-            bool nextEnabled = GUILayout.Toggle(enabled, enabled ? "  Scripted Bot Active (Player 2 in Local 1v1)" : "  Scripted Bot Disabled", _headerStyle);
+            bool nextEnabled = GUILayout.Toggle(
+                enabled,
+                enabled ? "  Scripted Bot Active (Player 2 in Local 1v1)" : "  Scripted Bot Disabled",
+                _headerStyle);
             if (nextEnabled != enabled)
             {
                 BotEnabled.Value = nextEnabled;
@@ -351,27 +347,14 @@ namespace RoundsScriptedBot
 
             GUILayout.Space(8);
 
-            GUILayout.Label($"Difficulty Tier (Active Reaction: {Brain.EffectiveReactionMs}ms, Zero Cheats)", _labelStyle);
+            IBotBrain activeBrain = GetActiveBrain();
+            BotStyle activeStyle = GetBotStyle();
+            GUILayout.Label($"Bot Fighting Style (Human Reaction: {activeBrain.ReactionDelayMs}ms, Zero Cheats)", _labelStyle);
             GUILayout.BeginHorizontal();
-            DrawTierButton("Novice\nT0", "T0Novice");
-            DrawTierButton("Casual\nT1", "T1Casual");
-            DrawTierButton("Skilled\nT2", "T2Skilled");
-            DrawTierButton("Ace\nT3", "T3Ace");
+            DrawStyleButton("Tactical Duelist", BotStyle.TacticalDuelist);
+            DrawStyleButton("Mobility Striker", BotStyle.MobilityStriker);
             GUILayout.EndHorizontal();
-
-            GUILayout.Space(8);
-
-            GUILayout.Label("Behavioral Archetype", _labelStyle);
-            GUILayout.BeginHorizontal();
-            DrawArchButton("Auto", "Auto");
-            DrawArchButton("Rusher", "Rusher");
-            DrawArchButton("Peeker", "CoverPeeker");
-            GUILayout.EndHorizontal();
-            GUILayout.BeginHorizontal();
-            DrawArchButton("Aerial", "AerialKiter");
-            DrawArchButton("Baiter", "BaitPunisher");
-            DrawArchButton("Cautious", "CautiousReloader");
-            GUILayout.EndHorizontal();
+            GUILayout.Label(BotStyleHelper.Describe(activeStyle), _mutedStyle);
 
             GUILayout.Space(8);
 
@@ -383,8 +366,8 @@ namespace RoundsScriptedBot
 
             GUILayout.Space(8);
 
-            string badge = $"Active: {Brain.ActiveArchetype}  |  FSM: {Brain.ActiveFsmState}\n" +
-                           $"Card Tactics: {Brain.ActiveTacticsSummary}\n" +
+            string badge = $"Active: {activeBrain.DisplayName}  |  Intent: {activeBrain.ActiveIntent}\n" +
+                           $"Tactics: {activeBrain.StatusSummary}\n" +
                            $"Synergies: {SynergyStatus}  |  Last Draft: {Drafter.LastDraftNote}";
             GUILayout.Box(badge, _badgeStyle, GUILayout.ExpandWidth(true));
 
@@ -393,39 +376,28 @@ namespace RoundsScriptedBot
             GUILayout.BeginHorizontal();
             GUILayout.Label("Local 1v1 only (conflicts with Neural Bot).", _mutedStyle);
             if (GUILayout.Button("Close", GUILayout.Width(72), GUILayout.Height(26)))
-            {
                 _menuVisible = false;
-            }
             GUILayout.EndHorizontal();
 
             GUILayout.EndVertical();
             GUI.DragWindow(new Rect(0, 0, 10000, 24));
         }
 
-        private void DrawTierButton(string label, string key)
+        private void DrawStyleButton(string label, BotStyle style)
         {
-            bool active = string.Equals(DifficultyConfig.Value, key, StringComparison.OrdinalIgnoreCase);
+            string key = BotStyleHelper.ToConfigKey(style);
+            bool active = GetBotStyle() == style;
             Color prev = GUI.backgroundColor;
-            if (active) GUI.backgroundColor = new Color(0.93f, 0.67f, 0.30f);
-            if (GUILayout.Button(label, GUILayout.Height(34)))
-            {
-                DifficultyConfig.Value = key;
-                Config.Save();
-            }
-            GUI.backgroundColor = prev;
-        }
+            if (active)
+                GUI.backgroundColor = new Color(0.93f, 0.67f, 0.30f);
 
-        private void DrawArchButton(string label, string key)
-        {
-            bool active = string.Equals(ArchetypeConfig.Value, key, StringComparison.OrdinalIgnoreCase);
-            Color prev = GUI.backgroundColor;
-            if (active) GUI.backgroundColor = new Color(0.93f, 0.67f, 0.30f);
-            if (GUILayout.Button(label, GUILayout.Height(24)))
+            if (GUILayout.Button(label, GUILayout.Height(30)))
             {
-                ArchetypeConfig.Value = key;
+                BotStyleConfig.Value = key;
                 Config.Save();
-                Brain.SelectArchetypeForMatch(GetForcedArchetype());
+                ResetRoundState();
             }
+
             GUI.backgroundColor = prev;
         }
 
@@ -433,12 +405,15 @@ namespace RoundsScriptedBot
         {
             bool active = string.Equals(DraftModeConfig.Value, modeKey, StringComparison.OrdinalIgnoreCase);
             Color prev = GUI.backgroundColor;
-            if (active) GUI.backgroundColor = new Color(0.93f, 0.67f, 0.30f);
-            if (GUILayout.Button(label, GUILayout.Height(24)))
+            if (active)
+                GUI.backgroundColor = new Color(0.93f, 0.67f, 0.30f);
+
+            if (GUILayout.Button(label, GUILayout.Height(26)))
             {
                 DraftModeConfig.Value = modeKey;
                 Config.Save();
             }
+
             GUI.backgroundColor = prev;
         }
     }
@@ -469,13 +444,7 @@ namespace RoundsScriptedBot
 
             try
             {
-                plugin.Brain.StepAndInject(
-                    __instance,
-                    bot,
-                    opp,
-                    plugin.GetDifficulty(),
-                    plugin.GetForcedArchetype(),
-                    Time.deltaTime);
+                plugin.GetActiveBrain().StepAndInject(bot, opp, __instance, plugin.Sensor, Time.deltaTime);
             }
             catch (Exception ex)
             {
@@ -489,22 +458,25 @@ namespace RoundsScriptedBot
             return false;
         }
 
+        [HarmonyPatch(typeof(ProjectileHit), "Start")]
+        [HarmonyPostfix]
+        private static void ProjectileHit_Start_Postfix(ProjectileHit __instance)
+        {
+            Plugin.Instance?.Sensor?.RegisterProjectile(__instance);
+        }
+
         [HarmonyPatch(typeof(GM_ArmsRace), "PointOver")]
         [HarmonyPostfix]
         private static void GM_ArmsRace_PointOver_Postfix()
         {
-            Plugin.Instance?.Brain.ResetRound();
+            Plugin.Instance?.ResetRoundState();
         }
 
         [HarmonyPatch(typeof(GM_ArmsRace), "StartGame")]
         [HarmonyPostfix]
         private static void GM_ArmsRace_StartGame_Postfix()
         {
-            Plugin plugin = Plugin.Instance;
-            if (plugin == null) return;
-            plugin.Brain.SelectArchetypeForMatch(plugin.GetForcedArchetype());
-            plugin.Brain.ResetRound();
-            plugin.Drafter.Reset();
+            Plugin.Instance?.ResetMatchState();
         }
 
         private static readonly System.Reflection.FieldInfo FiPlayersCanJoin =

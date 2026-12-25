@@ -508,7 +508,7 @@ private struct ModsSheet: View {
         let engineTag: String = {
             switch mode {
             case .scripted:
-                return "SCRIPTED · \(engine.settings.scriptedBotDifficulty) · \(engine.settings.scriptedBotArchetype)"
+                return "SCRIPTED · \(engine.settings.scriptedBotStyleLabel)"
             case .neural:
                 return "NEURAL · \(engine.settings.neuralBotDifficulty)"
             case .off:
@@ -547,7 +547,7 @@ private struct ModsSheet: View {
                         .foregroundStyle(StudioPalette.mutedInk)
                 }
 
-                Text("Local 1v1 AI opponent (Scripted Bot or Neural Bot) with smart synergy card drafting. Choose bot engine, difficulty, and archetype in Mod Settings. Disabled automatically in online rooms.")
+                Text("Local 1v1 AI opponent (Scripted Bot or Neural Bot) with smart synergy card drafting. Choose bot engine, fighting style, and card drafting in Mod Settings. Disabled automatically in online rooms.")
                     .font(StudioFonts.body(12))
                     .foregroundStyle(StudioPalette.mutedInk)
                     .fixedSize(horizontal: false, vertical: true)
@@ -761,44 +761,22 @@ private struct ModSettingsSheet: View {
                     if engine.activeBotMode == .scripted {
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("Difficulty Tier")
+                                Text("Bot Style")
                                     .font(StudioFonts.bodyMedium(13))
-                                Text("Cheat-free human reaction speed, aim slew, and blocking skill.")
+                                Text(engine.settings.scriptedBotStyle == "MobilityStriker"
+                                     ? "Fast vertical flanker: chains wall-jumps, boundary shield-bounces, and reload dives."
+                                     : "Disciplined corner-fighter: holds high ground, jiggle-peeks cover, baits blocks, and banks shots.")
                                     .font(StudioFonts.body(11.5))
                                     .foregroundStyle(StudioPalette.mutedInk)
                             }
                             Spacer()
-                            Picker("", selection: $engine.settings.scriptedBotDifficulty) {
-                                Text("Novice (T0)").tag("T0Novice")
-                                Text("Casual (T1)").tag("T1Casual")
-                                Text("Skilled (T2)").tag("T2Skilled")
-                                Text("Ace (T3)").tag("T3Ace")
+                            Picker("", selection: $engine.settings.scriptedBotStyle) {
+                                Text("Tactical Duelist").tag("TacticalDuelist")
+                                Text("Mobility Striker").tag("MobilityStriker")
                             }
                             .labelsHidden()
                             .frame(width: 175)
-                            .onChange(of: engine.settings.scriptedBotDifficulty) { _, _ in engine.applySettingsNow() }
-                        }
-
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Playstyle Archetype")
-                                    .font(StudioFonts.bodyMedium(13))
-                                Text("Select a specific fighting style or Auto to rotate every match.")
-                                    .font(StudioFonts.body(11.5))
-                                    .foregroundStyle(StudioPalette.mutedInk)
-                            }
-                            Spacer()
-                            Picker("", selection: $engine.settings.scriptedBotArchetype) {
-                                Text("Auto (Rotate)").tag("Auto")
-                                Text("Rusher").tag("Rusher")
-                                Text("Cover Peeker").tag("CoverPeeker")
-                                Text("Aerial Kiter").tag("AerialKiter")
-                                Text("Bait Punisher").tag("BaitPunisher")
-                                Text("Cautious Reloader").tag("CautiousReloader")
-                            }
-                            .labelsHidden()
-                            .frame(width: 175)
-                            .onChange(of: engine.settings.scriptedBotArchetype) { _, _ in engine.applySettingsNow() }
+                            .onChange(of: engine.settings.scriptedBotStyle) { _, _ in engine.applySettingsNow() }
                         }
 
                         HStack {

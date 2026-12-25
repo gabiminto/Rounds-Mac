@@ -107,11 +107,14 @@ struct PatchSettings: Codable, Equatable {
 
     // 1v1 Bot Settings
     var preferredBotEngine: String = "scripted"
-    var scriptedBotDifficulty: String = "T2Skilled"
-    var scriptedBotArchetype: String = "Auto"
+    var scriptedBotStyle: String = "TacticalDuelist"
     var scriptedBotDraftMode: String = "SmartSynergy"
     var neuralBotDifficulty: String = "Competitive"
     var neuralBotDraftMode: String = "SmartSynergy"
+
+    var scriptedBotStyleLabel: String {
+        scriptedBotStyle == "MobilityStriker" ? "Mobility Striker" : "Tactical Duelist"
+    }
 
     // Trace Recorder Settings
     var traceAutoRecord: Bool = true
@@ -154,8 +157,8 @@ struct PatchSettings: Codable, Equatable {
         installScriptedBot = try c.decodeIfPresent(Bool.self, forKey: .installScriptedBot) ?? false
         installTraceRecorder = try c.decodeIfPresent(Bool.self, forKey: .installTraceRecorder) ?? false
         preferredBotEngine = try c.decodeIfPresent(String.self, forKey: .preferredBotEngine) ?? (installNeuralBot ? "neural" : "scripted")
-        scriptedBotDifficulty = try c.decodeIfPresent(String.self, forKey: .scriptedBotDifficulty) ?? "T2Skilled"
-        scriptedBotArchetype = try c.decodeIfPresent(String.self, forKey: .scriptedBotArchetype) ?? "Auto"
+        let rawStyle = try c.decodeIfPresent(String.self, forKey: .scriptedBotStyle) ?? "TacticalDuelist"
+        scriptedBotStyle = rawStyle == "MobilityStriker" ? "MobilityStriker" : "TacticalDuelist"
         scriptedBotDraftMode = try c.decodeIfPresent(String.self, forKey: .scriptedBotDraftMode) ?? "SmartSynergy"
         neuralBotDifficulty = try c.decodeIfPresent(String.self, forKey: .neuralBotDifficulty) ?? "Competitive"
         neuralBotDraftMode = try c.decodeIfPresent(String.self, forKey: .neuralBotDraftMode) ?? "SmartSynergy"
