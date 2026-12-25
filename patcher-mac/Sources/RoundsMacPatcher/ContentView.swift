@@ -41,7 +41,7 @@ struct ContentView: View {
                         case .mods:
                             ModsSheet()
                         case .settings:
-                            OptimizationSheet()
+                            ModSettingsSheet()
                         case .windowsFriend:
                             WindowsFriendSheet()
                         }
@@ -742,9 +742,9 @@ private struct ModsSheet: View {
     }
 }
 
-// MARK: - Optimization & Continue Settings Sheet
+// MARK: - Mod Settings Sheet
 
-private struct OptimizationSheet: View {
+private struct ModSettingsSheet: View {
     @Environment(PatcherEngine.self) private var engine
 
     var body: some View {
@@ -754,11 +754,11 @@ private struct OptimizationSheet: View {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(alignment: .firstTextBaseline) {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("Continue & macOS Performance")
+                        Text("Mod Settings")
                             .font(StudioFonts.display(24))
                             .tracking(-1.2)
                             .foregroundStyle(StudioPalette.ink)
-                        Text("Writes straight to BepInEx/config/*.cfg and run_bepinex.sh. Takes effect on next game launch.")
+                        Text("Configure your 1v1 bot opponent, Unlimited Continue rules, trace recording, and display cap.")
                             .font(StudioFonts.body(12.5))
                             .foregroundStyle(StudioPalette.mutedInk)
                     }
@@ -774,6 +774,139 @@ private struct OptimizationSheet: View {
                 .padding(.horizontal, 28)
                 .padding(.top, 24)
                 .padding(.bottom, 18)
+
+                HairlineDivider()
+
+                // 1v1 Bot Opponent Selector
+                VStack(alignment: .leading, spacing: 14) {
+                    Text("1v1 Bot Opponent (Local Versus)")
+                        .font(StudioFonts.section(14.5))
+                        .foregroundStyle(StudioPalette.ink)
+
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Active Bot")
+                                .font(StudioFonts.bodyMedium(13))
+                            Text("Choose which AI plays as Player 2 in Local 1v1. Automatically disabled in online rooms.")
+                                .font(StudioFonts.body(11.5))
+                                .foregroundStyle(StudioPalette.mutedInk)
+                        }
+                        Spacer()
+                        Picker("", selection: Binding(
+                            get: { engine.activeBotMode },
+                            set: { engine.setBotMode($0) }
+                        )) {
+                            ForEach(BotOpponentMode.allCases) { mode in
+                                Text(mode.rawValue).tag(mode)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(width: 260)
+                        .disabled(engine.inspection.health == .missing)
+                    }
+
+                    if engine.activeBotMode == .scripted {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Difficulty Tier")
+                                    .font(StudioFonts.bodyMedium(13))
+                                Text("Cheat-free human reaction speed, aim slew, and blocking skill.")
+                                    .font(StudioFonts.body(11.5))
+                                    .foregroundStyle(StudioPalette.mutedInk)
+                            }
+                            Spacer()
+                            Picker("", selection: $engine.settings.scriptedBotDifficulty) {
+                                Text("Novice (T0)").tag("T0Novice")
+                                Text("Casual (T1)").tag("T1Casual")
+                                Text("Skilled (T2)").tag("T2Skilled")
+                                Text("Ace (T3)").tag("T3Ace")
+                            }
+                            .labelsHidden()
+                            .frame(width: 175)
+                            .onChange(of: engine.settings.scriptedBotDifficulty) { _, _ in engine.applySettingsNow() }
+                        }
+
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Playstyle Archetype")
+                                    .font(StudioFonts.bodyMedium(13))
+                                Text("Select a specific fighting style or Auto to rotate every match.")
+                                    .font(StudioFonts.body(11.5))
+                                    .foregroundStyle(StudioPalette.mutedInk)
+                            }
+                            Spacer()
+                            Picker("", selection: $engine.settings.scriptedBotArchetype) {
+                                Text("Auto (Rotate)").tag("Auto")
+                                Text("Rusher").tag("Rusher")
+                                Text("Cover Peeker").tag("CoverPeeker")
+                                Text("Aerial Kiter").tag("AerialKiter")
+                                Text("Bait Punisher").tag("BaitPunisher")
+                                Text("Cautious Reloader").tag("CautiousReloader")
+                            }
+                            .labelsHidden()
+                            .frame(width: 175)
+                            .onChange(of: engine.settings.scriptedBotArchetype) { _, _ in engine.applySettingsNow() }
+                        }
+
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Card Drafting")
+                                    .font(StudioFonts.bodyMedium(13))
+                                Text("How the bot picks cards between rounds.")
+                                    .font(StudioFonts.body(11.5))
+                                    .foregroundStyle(StudioPalette.mutedInk)
+                            }
+                            Spacer()
+                            Picker("", selection: $engine.settings.scriptedBotDraftMode) {
+                                Text("Smart Synergy").tag("SmartSynergy")
+                                Text("Random").tag("Random")
+                            }
+                            .labelsHidden()
+                            .frame(width: 175)
+                            .onChange(of: engine.settings.scriptedBotDraftMode) { _, _ in engine.applySettingsNow() }
+                        }
+                    } else if engine.activeBotMode == .neural {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Reaction Preset")
+                                    .font(StudioFonts.bodyMedium(13))
+                                Text("Human reaction-time cap for the PPO Neural Bot.")
+                                    .font(StudioFonts.body(11.5))
+                                    .foregroundStyle(StudioPalette.mutedInk)
+                            }
+                            Spacer()
+                            Picker("", selection: $engine.settings.neuralBotDifficulty) {
+                                Text("Casual (260ms)").tag("Casual")
+                                Text("Competitive (200ms)").tag("Competitive")
+                                Text("Sweaty (150ms)").tag("Sweaty")
+                            }
+                            .labelsHidden()
+                            .frame(width: 175)
+                            .onChange(of: engine.settings.neuralBotDifficulty) { _, _ in engine.applySettingsNow() }
+                        }
+
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Card Drafting")
+                                    .font(StudioFonts.bodyMedium(13))
+                                Text("How the bot picks cards between rounds.")
+                                    .font(StudioFonts.body(11.5))
+                                    .foregroundStyle(StudioPalette.mutedInk)
+                            }
+                            Spacer()
+                            Picker("", selection: $engine.settings.neuralBotDraftMode) {
+                                Text("Smart Synergy").tag("SmartSynergy")
+                                Text("Random").tag("Random")
+                            }
+                            .labelsHidden()
+                            .frame(width: 175)
+                            .onChange(of: engine.settings.neuralBotDraftMode) { _, _ in engine.applySettingsNow() }
+                        }
+                    }
+                }
+                .padding(.horizontal, 28)
+                .padding(.vertical, 20)
 
                 HairlineDivider()
 
@@ -816,65 +949,42 @@ private struct OptimizationSheet: View {
                             .frame(width: 110, alignment: .trailing)
                     }
 
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Max Visible Round Pips")
-                                .font(StudioFonts.bodyMedium(13))
-                            Text("Caps HUD pip count and wraps cleanly past this limit so rounds 20–100+ never overflow.")
-                                .font(StudioFonts.body(11.5))
-                                .foregroundStyle(StudioPalette.mutedInk)
-                        }
-                        Spacer()
-                        Stepper("\(engine.settings.maxVisibleRoundPips)", value: $engine.settings.maxVisibleRoundPips, in: 5...25)
-                            .font(StudioFonts.mono(12.5))
-                            .monospacedDigit()
-                            .frame(width: 110, alignment: .trailing)
-                    }
-
                     settingToggle(
                         "Fix Slot-1 Card Filter Bug",
-                        subtitle: "Fixes vanilla skipping allowMultiple, blacklistedCategories, and lockGunToDefault on the 1st card slot, with a retry cap to prevent stack overflow. Synced from host.",
+                        subtitle: "Fixes vanilla skipping allowMultiple, blacklistedCategories, and lockGunToDefault on the 1st card slot. Synced from host.",
                         isOn: $engine.settings.fixFirstSlotCardFilter
                     )
-
                 }
                 .padding(.horizontal, 28)
                 .padding(.vertical, 20)
 
                 HairlineDivider()
 
-                // Display & Metal section
+                // Trace Recorder section
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("macOS Metal & Frame Pacing")
+                    Text("Trace Recorder")
                         .font(StudioFonts.section(14.5))
                         .foregroundStyle(StudioPalette.ink)
 
-                    settingToggle("Disable Unity Metal Display Link", subtitle: "Sets UNITY_USE_METAL_DISPLAY_LINK=0 to prevent Cmd-Tab freezes and frame pacing stutters.", isOn: $engine.settings.disableMetalDisplayLink)
-                    settingToggle("Fix macOS Cursor Reset on Edge / Titlebar Hover", subtitle: "Automatically restores ROUNDS's custom crosshair when the mouse returns from off-screen or the top traffic-light bar.", isOn: $engine.settings.fixMacCursorReset)
+                    settingToggle("Record Matches Automatically", subtitle: "Starts 60 Hz Golden Trace recording on launch (press F9 in-game to pause/resume).", isOn: $engine.settings.traceAutoRecord)
+                    settingToggle("Show REC Corner Badge", subtitle: "Displays a tiny ● REC badge in the top-right corner while recording.", isOn: $engine.settings.traceShowBadge)
+                }
+                .padding(.horizontal, 28)
+                .padding(.vertical, 20)
 
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("VSync Override")
-                                .font(StudioFonts.bodyMedium(13))
-                            Text("Off is recommended on macOS (VSync introduces Metal FPS stutter; use the FPS cap below).")
-                                .font(StudioFonts.body(11.5))
-                                .foregroundStyle(StudioPalette.mutedInk)
-                        }
-                        Spacer()
-                        Picker("", selection: $engine.settings.vSyncMode) {
-                            Text("Off (Recommended)").tag(0)
-                            Text("On (Every VBlank)").tag(1)
-                            Text("Game Default").tag(-1)
-                        }
-                        .labelsHidden()
-                        .frame(width: 155)
-                    }
+                HairlineDivider()
+
+                // Display & macOS section (essential user-facing knobs only)
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Display & macOS")
+                        .font(StudioFonts.section(14.5))
+                        .foregroundStyle(StudioPalette.ink)
 
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Frame Rate Cap")
                                 .font(StudioFonts.bodyMedium(13))
-                            Text("Prevents uncapped-FPS Metal input lag (1–3s latency) and MacBook heat throttling.")
+                            Text("Prevents uncapped-FPS Metal input lag and MacBook heat throttling.")
                                 .font(StudioFonts.body(11.5))
                                 .foregroundStyle(StudioPalette.mutedInk)
                         }
@@ -890,57 +1000,8 @@ private struct OptimizationSheet: View {
                         .frame(width: 120)
                     }
 
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Retina Render Scale (\(Int(engine.settings.renderScale * 100))%)")
-                                .font(StudioFonts.bodyMedium(13))
-                                .monospacedDigit()
-                            Text("Scales GPU backbuffer on >2000px Retina displays (85% looks razor-sharp while cutting GPU load).")
-                                .font(StudioFonts.body(11.5))
-                                .foregroundStyle(StudioPalette.mutedInk)
-                        }
-                        Spacer()
-                        Slider(value: $engine.settings.renderScale, in: 0.5...1.0, step: 0.05)
-                            .frame(width: 150)
-                    }
-
-                    settingToggle("Fix Non-Metal ARGB1555 Lightmap Format", subtitle: "Replaces SFRenderer's legacy ARGB1555 textures with native Apple Metal ARGBHalf/ARGB32.", isOn: $engine.settings.fixMetalLightmapFormat)
-                    settingToggle("Enable 2D Soft Shadows", subtitle: "Disable for maximum FPS during extreme 30+ stacked-card fights.", isOn: $engine.settings.enableSoftShadows)
-                    settingToggle("Lighten Post-Processing", subtitle: "Turns off Chromatic Aberration / Motion Blur / AO and enables Fast Bloom.", isOn: $engine.settings.reducePostProcessing)
                     settingToggle("Disable Animated Background Art", subtitle: "Ultra-FPS mode for older Macs.", isOn: $engine.settings.disableBackgroundArt)
-                }
-                .padding(.horizontal, 28)
-                .padding(.vertical, 20)
-
-                HairlineDivider()
-
-                // Combat Particles & Stability section
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Stacked-Card Combat & Stability")
-                        .font(StudioFonts.section(14.5))
-                        .foregroundStyle(StudioPalette.ink)
-
-                    settingToggle("Fix Bullet-Hit Material Memory Leak", subtitle: "Uses MaterialPropertyBlock instead of cloning renderer.material on every bullet impact.", isOn: $engine.settings.fixBulletMaterialLeak)
-                    settingToggle("Fix Slow-Mo UI Particle Storm", subtitle: "Fixes GeneralParticleSystem clock mismatch that spawns a coroutine every frame in slow-mo.", isOn: $engine.settings.fixSlowMoParticleStorm)
-
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Max Dynamic Bullet Lights / Frame")
-                                .font(StudioFonts.bodyMedium(13))
-                            Text("Caps SFRenderer immediate-mode light passes so 100+ stacked bullets stay smooth.")
-                                .font(StudioFonts.body(11.5))
-                                .foregroundStyle(StudioPalette.mutedInk)
-                        }
-                        Spacer()
-                        Stepper("\(engine.settings.maxDynamicLights)", value: $engine.settings.maxDynamicLights, in: 8...128, step: 4)
-                            .font(StudioFonts.mono(12.5))
-                            .monospacedDigit()
-                            .frame(width: 110, alignment: .trailing)
-                    }
-
-                    settingToggle("Fix Map-Load Soft-Lock Race", subtitle: "Subscribes SceneManager.sceneLoaded before LoadScene and adds a 6s recovery timeout.", isOn: $engine.settings.fixMapLoadRace)
-                    settingToggle("Runtime Metal Shader Fallback (3rd-Party Mods)", subtitle: "Rebinds unsupported DirectX shaders from dropped Thunderstore bundles to Metal shaders.", isOn: $engine.settings.enableModShaderFallback)
-                    settingToggle("Force Rosetta 2 (x86_64) Execution", subtitle: "Leave OFF for fastest native Apple Silicon arm64 speed; enable only if a 3rd-party native plugin requires x86_64.", isOn: $engine.settings.forceRosettaX64)
+                    settingToggle("Force Rosetta 2 (x86_64)", subtitle: "Leave OFF for native Apple Silicon speed; enable only if a 3rd-party plugin requires x86_64.", isOn: $engine.settings.forceRosettaX64)
                 }
                 .padding(.horizontal, 28)
                 .padding(.vertical, 20)

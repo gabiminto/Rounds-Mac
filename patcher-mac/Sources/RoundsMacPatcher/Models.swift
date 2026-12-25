@@ -3,7 +3,7 @@ import Foundation
 enum NavSection: String, CaseIterable, Identifiable {
     case overview = "Overview"
     case mods = "Mods"
-    case settings = "Optimization"
+    case settings = "Mod Settings"
     case windowsFriend = "Windows Friend"
 
     var id: String { rawValue }
@@ -16,6 +16,14 @@ enum NavSection: String, CaseIterable, Identifiable {
         case .windowsFriend: return "person.2"
         }
     }
+}
+
+enum BotOpponentMode: String, CaseIterable, Identifiable {
+    case off = "Off"
+    case scripted = "Scripted Bot"
+    case neural = "Neural Bot"
+
+    var id: String { rawValue }
 }
 
 enum PatchHealth: Equatable {
@@ -97,7 +105,18 @@ struct PatchSettings: Codable, Equatable {
     var installScriptedBot: Bool = false
     var installTraceRecorder: Bool = false
 
-    // macOS Performance & Metal Fixes
+    // 1v1 Bot Settings
+    var scriptedBotDifficulty: String = "T2Skilled"
+    var scriptedBotArchetype: String = "Auto"
+    var scriptedBotDraftMode: String = "SmartSynergy"
+    var neuralBotDifficulty: String = "Competitive"
+    var neuralBotDraftMode: String = "SmartSynergy"
+
+    // Trace Recorder Settings
+    var traceAutoRecord: Bool = true
+    var traceShowBadge: Bool = true
+
+    // macOS Performance & Metal Fixes (sensible defaults kept under the hood)
     var disableMetalDisplayLink: Bool = true
     var forceRosettaX64: Bool = false
     var targetFPS: Int = 60
@@ -117,6 +136,50 @@ struct PatchSettings: Codable, Equatable {
     var particleRateMultiplier: Double = 0.75
     var fixMapLoadRace: Bool = true
     var enableModShaderFallback: Bool = true
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        continueEnabled = try c.decodeIfPresent(Bool.self, forKey: .continueEnabled) ?? true
+        initialRoundsToWin = try c.decodeIfPresent(Int.self, forKey: .initialRoundsToWin) ?? 5
+        extraRoundsPerContinue = try c.decodeIfPresent(Int.self, forKey: .extraRoundsPerContinue) ?? 5
+        offerRematchOnDecline = try c.decodeIfPresent(Bool.self, forKey: .offerRematchOnDecline) ?? true
+        onlineSyncTimeoutSeconds = try c.decodeIfPresent(Int.self, forKey: .onlineSyncTimeoutSeconds) ?? 20
+        maxVisibleRoundPips = try c.decodeIfPresent(Int.self, forKey: .maxVisibleRoundPips) ?? 15
+        compactCardBarThreshold = try c.decodeIfPresent(Int.self, forKey: .compactCardBarThreshold) ?? 8
+        fixFirstSlotCardFilter = try c.decodeIfPresent(Bool.self, forKey: .fixFirstSlotCardFilter) ?? false
+        installNeuralBot = try c.decodeIfPresent(Bool.self, forKey: .installNeuralBot) ?? false
+        installScriptedBot = try c.decodeIfPresent(Bool.self, forKey: .installScriptedBot) ?? false
+        installTraceRecorder = try c.decodeIfPresent(Bool.self, forKey: .installTraceRecorder) ?? false
+        scriptedBotDifficulty = try c.decodeIfPresent(String.self, forKey: .scriptedBotDifficulty) ?? "T2Skilled"
+        scriptedBotArchetype = try c.decodeIfPresent(String.self, forKey: .scriptedBotArchetype) ?? "Auto"
+        scriptedBotDraftMode = try c.decodeIfPresent(String.self, forKey: .scriptedBotDraftMode) ?? "SmartSynergy"
+        neuralBotDifficulty = try c.decodeIfPresent(String.self, forKey: .neuralBotDifficulty) ?? "Competitive"
+        neuralBotDraftMode = try c.decodeIfPresent(String.self, forKey: .neuralBotDraftMode) ?? "SmartSynergy"
+        traceAutoRecord = try c.decodeIfPresent(Bool.self, forKey: .traceAutoRecord) ?? true
+        traceShowBadge = try c.decodeIfPresent(Bool.self, forKey: .traceShowBadge) ?? true
+        disableMetalDisplayLink = try c.decodeIfPresent(Bool.self, forKey: .disableMetalDisplayLink) ?? true
+        forceRosettaX64 = try c.decodeIfPresent(Bool.self, forKey: .forceRosettaX64) ?? false
+        targetFPS = try c.decodeIfPresent(Int.self, forKey: .targetFPS) ?? 60
+        vSyncMode = try c.decodeIfPresent(Int.self, forKey: .vSyncMode) ?? 0
+        // Force 1.0 default to prevent Unity 2022 Metal PostProcessing top-edge glitch on Retina displays
+        renderScale = 1.0
+        gcTimeSliceMs = try c.decodeIfPresent(Double.self, forKey: .gcTimeSliceMs) ?? 2.0
+        fixMacCursorReset = try c.decodeIfPresent(Bool.self, forKey: .fixMacCursorReset) ?? true
+        fixMetalLightmapFormat = try c.decodeIfPresent(Bool.self, forKey: .fixMetalLightmapFormat) ?? true
+        lightmapDownscaleMultiplier = try c.decodeIfPresent(Double.self, forKey: .lightmapDownscaleMultiplier) ?? 1.5
+        enableSoftShadows = try c.decodeIfPresent(Bool.self, forKey: .enableSoftShadows) ?? true
+        maxDynamicLights = try c.decodeIfPresent(Int.self, forKey: .maxDynamicLights) ?? 24
+        reducePostProcessing = try c.decodeIfPresent(Bool.self, forKey: .reducePostProcessing) ?? true
+        disableBackgroundArt = try c.decodeIfPresent(Bool.self, forKey: .disableBackgroundArt) ?? false
+        fixBulletMaterialLeak = try c.decodeIfPresent(Bool.self, forKey: .fixBulletMaterialLeak) ?? true
+        maxBulletHitSpawnsPerFrame = try c.decodeIfPresent(Int.self, forKey: .maxBulletHitSpawnsPerFrame) ?? 4
+        fixSlowMoParticleStorm = try c.decodeIfPresent(Bool.self, forKey: .fixSlowMoParticleStorm) ?? true
+        particleRateMultiplier = try c.decodeIfPresent(Double.self, forKey: .particleRateMultiplier) ?? 0.75
+        fixMapLoadRace = try c.decodeIfPresent(Bool.self, forKey: .fixMapLoadRace) ?? true
+        enableModShaderFallback = try c.decodeIfPresent(Bool.self, forKey: .enableModShaderFallback) ?? true
+    }
 }
 
 struct ActivityEntry: Identifiable, Equatable {
