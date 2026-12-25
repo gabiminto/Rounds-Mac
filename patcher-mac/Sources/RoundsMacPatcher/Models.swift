@@ -106,6 +106,7 @@ struct PatchSettings: Codable, Equatable {
     var installTraceRecorder: Bool = false
 
     // 1v1 Bot Settings
+    var preferredBotEngine: String = "scripted"
     var scriptedBotDifficulty: String = "T2Skilled"
     var scriptedBotArchetype: String = "Auto"
     var scriptedBotDraftMode: String = "SmartSynergy"
@@ -152,6 +153,7 @@ struct PatchSettings: Codable, Equatable {
         installNeuralBot = try c.decodeIfPresent(Bool.self, forKey: .installNeuralBot) ?? false
         installScriptedBot = try c.decodeIfPresent(Bool.self, forKey: .installScriptedBot) ?? false
         installTraceRecorder = try c.decodeIfPresent(Bool.self, forKey: .installTraceRecorder) ?? false
+        preferredBotEngine = try c.decodeIfPresent(String.self, forKey: .preferredBotEngine) ?? (installNeuralBot ? "neural" : "scripted")
         scriptedBotDifficulty = try c.decodeIfPresent(String.self, forKey: .scriptedBotDifficulty) ?? "T2Skilled"
         scriptedBotArchetype = try c.decodeIfPresent(String.self, forKey: .scriptedBotArchetype) ?? "Auto"
         scriptedBotDraftMode = try c.decodeIfPresent(String.self, forKey: .scriptedBotDraftMode) ?? "SmartSynergy"

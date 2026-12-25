@@ -341,13 +341,24 @@ final class PatcherEngine {
             settings.installScriptedBot = false
             settings.installNeuralBot = false
         case .scripted:
+            settings.preferredBotEngine = "scripted"
             settings.installScriptedBot = true
             settings.installNeuralBot = false
         case .neural:
+            settings.preferredBotEngine = "neural"
             settings.installNeuralBot = true
             settings.installScriptedBot = false
         }
         applySettingsNow()
+    }
+
+    func setUnifiedBotEnabled(_ enabled: Bool) {
+        if !enabled {
+            setBotMode(.off)
+        } else {
+            let target: BotOpponentMode = (settings.preferredBotEngine == "neural") ? .neural : .scripted
+            setBotMode(target)
+        }
     }
 
     func setNeuralBotEnabled(_ enabled: Bool) {

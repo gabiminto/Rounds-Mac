@@ -490,10 +490,7 @@ private struct ModsSheet: View {
                             HairlineDivider()
                         }
 
-                        optionalNeuralBotRow()
-                        HairlineDivider()
-
-                        optionalScriptedBotRow()
+                        optionalUnifiedBotRow()
                         HairlineDivider()
 
                         optionalTraceRecorderRow()
@@ -505,15 +502,25 @@ private struct ModsSheet: View {
         }
     }
 
-    private func optionalNeuralBotRow() -> some View {
-        let isInstalled = engine.installedMods.contains {
-            $0.fileURL.lastPathComponent == "RoundsNeuralBot.dll" && $0.isEnabled
-        }
+    private func optionalUnifiedBotRow() -> some View {
+        let mode = engine.activeBotMode
+        let isOn = mode != .off
+        let engineTag: String = {
+            switch mode {
+            case .scripted:
+                return "SCRIPTED · \(engine.settings.scriptedBotDifficulty) · \(engine.settings.scriptedBotArchetype)"
+            case .neural:
+                return "NEURAL · \(engine.settings.neuralBotDifficulty)"
+            case .off:
+                return engine.settings.preferredBotEngine == "neural" ? "NEURAL (OFF)" : "SCRIPTED (OFF)"
+            }
+        }()
+
         return HStack(alignment: .top, spacing: 14) {
             Toggle("", isOn: Binding(
-                get: { isInstalled || engine.settings.installNeuralBot },
+                get: { isOn },
                 set: { newVal in
-                    engine.setNeuralBotEnabled(newVal)
+                    engine.setUnifiedBotEnabled(newVal)
                 }
             ))
             .toggleStyle(.switch)
@@ -524,90 +531,35 @@ private struct ModsSheet: View {
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
-                    Text("RoundsNeuralBot")
+                    Text("ROUNDS Bot")
                         .font(StudioFonts.bodySemibold(13.5))
-                        .foregroundStyle((isInstalled || engine.settings.installNeuralBot) ? StudioPalette.ink : StudioPalette.mutedInk)
+                        .foregroundStyle(isOn ? StudioPalette.ink : StudioPalette.mutedInk)
 
-                    Text("ALPHA")
+                    Text(engineTag)
                         .font(StudioFonts.tag(10))
-                        .foregroundStyle(StudioPalette.good)
+                        .foregroundStyle(isOn ? StudioPalette.good : StudioPalette.mutedInk)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
-                        .background(StudioPalette.good.opacity(0.12), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-
-                    Text("CONFLICTS WITH SCRIPTED BOT")
-                        .font(StudioFonts.tag(10))
-                        .foregroundStyle(StudioPalette.warn)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(StudioPalette.warn.opacity(0.12), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        .background((isOn ? StudioPalette.good : StudioPalette.mutedInk).opacity(0.12), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
 
                     Text("OPTIONAL")
                         .font(StudioFonts.tag(10))
                         .foregroundStyle(StudioPalette.mutedInk)
                 }
 
-                Text("Local 1v1 human-like PPO v2 AI bot with smart synergy card drafting. Press F8 in-game to toggle, adjust reaction time, or pull the latest trained weights. Enabling automatically disables RoundsScriptedBot. Disabled in online rooms.")
+                Text("Local 1v1 AI opponent (Scripted Bot or Neural Bot) with smart synergy card drafting. Choose bot engine, difficulty, and archetype in Mod Settings. Disabled automatically in online rooms.")
                     .font(StudioFonts.body(12))
                     .foregroundStyle(StudioPalette.mutedInk)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
             Spacer()
-        }
-        .padding(.horizontal, 28)
-        .padding(.vertical, 14)
-    }
 
-    private func optionalScriptedBotRow() -> some View {
-        let isInstalled = engine.installedMods.contains {
-            $0.fileURL.lastPathComponent == "RoundsScriptedBot.dll" && $0.isEnabled
-        }
-        return HStack(alignment: .top, spacing: 14) {
-            Toggle("", isOn: Binding(
-                get: { isInstalled || engine.settings.installScriptedBot },
-                set: { newVal in
-                    engine.setScriptedBotEnabled(newVal)
-                }
-            ))
-            .toggleStyle(.switch)
-            .labelsHidden()
+            Button("Configure") {
+                engine.selectedSection = .settings
+            }
+            .buttonStyle(SecondaryStudioButtonStyle())
             .controlSize(.small)
-            .disabled(engine.inspection.health == .missing)
-            .padding(.top, 2)
-
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 8) {
-                    Text("RoundsScriptedBot")
-                        .font(StudioFonts.bodySemibold(13.5))
-                        .foregroundStyle((isInstalled || engine.settings.installScriptedBot) ? StudioPalette.ink : StudioPalette.mutedInk)
-
-                    Text("ALPHA")
-                        .font(StudioFonts.tag(10))
-                        .foregroundStyle(StudioPalette.good)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(StudioPalette.good.opacity(0.12), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-
-                    Text("CONFLICTS WITH NEURAL BOT")
-                        .font(StudioFonts.tag(10))
-                        .foregroundStyle(StudioPalette.warn)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(StudioPalette.warn.opacity(0.12), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-
-                    Text("OPTIONAL")
-                        .font(StudioFonts.tag(10))
-                        .foregroundStyle(StudioPalette.mutedInk)
-                }
-
-                Text("Local 1v1 human-like, card-aware scripted bot with 4 cheat-free difficulty tiers (Novice–Ace), 5 behavioral archetypes, and smart synergy card drafting. Press F8 in-game to configure. Enabling automatically disables RoundsNeuralBot. Disabled in online rooms.")
-                    .font(StudioFonts.body(12))
-                    .foregroundStyle(StudioPalette.mutedInk)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            Spacer()
         }
         .padding(.horizontal, 28)
         .padding(.vertical, 14)
