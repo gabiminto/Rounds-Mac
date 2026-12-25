@@ -451,6 +451,9 @@ namespace RoundsScriptedBot
 
         public void Update(Player bot, DraftMode mode, CardSynergyDb synergyDb, float dt)
         {
+            if (Time.timeScale <= 0.001f || dt <= 0.0001f)
+                return;
+
             CardChoice cc = CardChoice.instance;
             if (cc == null || bot == null || !cc.IsPicking || cc.pickrID != bot.PlayerID)
             {

@@ -151,6 +151,9 @@ namespace RoundsScriptedBot
                 return;
             }
 
+            if (Time.timeScale <= 0.001f || Time.deltaTime <= 0.0001f)
+                return;
+
             if (TryGetLocalBotAndOpponent(out Player bot, out _))
             {
                 Drafter.Update(bot, GetDraftMode(), ActiveSynergies, Time.deltaTime);
@@ -558,7 +561,7 @@ namespace RoundsScriptedBot
                 return false;
 
             bool isReady = FiCharSelIsReady != null && FiCharSelIsReady.GetValue(__instance) is bool r && r;
-            if (isReady)
+            if (isReady || Time.timeScale <= 0.001f)
                 return false;
 
             float counter = 0f;
@@ -614,6 +617,8 @@ namespace RoundsScriptedBot
         private static void CardChoice_Update_Prefix(CardChoice __instance)
         {
             _cardChoiceBackups.Clear();
+            if (Time.timeScale <= 0.001f)
+                return;
             Plugin plugin = Plugin.Instance;
             if (plugin == null || !Plugin.BotEnabled.Value || !Plugin.IsLocalOneVsOne())
                 return;
